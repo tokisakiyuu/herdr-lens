@@ -43,6 +43,8 @@ impl PaneCapture {
 struct Overlay {
     binary: OsString,
     capture: PaneCapture,
+    #[serde(default)]
+    tab: ui::Tab,
 }
 
 fn main() -> ExitCode {
@@ -59,15 +61,18 @@ fn run() -> Result<()> {
     let state_dir = PathBuf::from(
         env::var_os("HERDR_PLUGIN_STATE_DIR").ok_or("Missing plugin state directory")?,
     );
-    match env::args().nth(1).as_deref() {
+    let mut args = env::args().skip(1);
+    match args.next().as_deref() {
         Some("open") => {
+            let options: Vec<_> = args.collect();
+            let tab = startup_tab(&options, env::var("RIMURU_TUI_TAB").ok().as_deref())?;
             let binary = env::var_os("HERDR_BIN_PATH").unwrap_or_else(|| "herdr".into());
             let context: Invocation =
                 serde_json::from_str(&env::var("HERDR_PLUGIN_CONTEXT_JSON")?)?;
             let pane = context
                 .focused_pane_id
                 .ok_or("No source pane in the plugin invocation context")?;
-            open_overlay(&binary, &pane, state_dir)
+            open_overlay(&binary, &pane, state_dir, tab)
         }
         None => {
             let name = env::var("RIMURU_TUI_OVERLAY")?;
@@ -86,14 +91,31 @@ fn run() -> Result<()> {
             ratatui::run(|terminal| app.run(terminal))?;
             Ok(())
         }
-        Some(_) => Err("Usage: rimuru-tui [open]".into()),
+        Some(_) => Err(USAGE.into()),
     }
 }
 
-fn open_overlay(binary: &OsStr, pane: &str, state_dir: PathBuf) -> Result<()> {
+const USAGE: &str = "Usage: rimuru-tui [open [--tab refs|git|files]]";
+
+fn startup_tab(args: &[String], default: Option<&str>) -> Result<ui::Tab> {
+    let tab = match args {
+        [] => default.unwrap_or("refs"),
+        [flag, tab] if flag == "--tab" => tab,
+        _ => return Err(USAGE.into()),
+    };
+    match tab {
+        "refs" => Ok(ui::Tab::Refs),
+        "git" => Ok(ui::Tab::Git),
+        "files" => Ok(ui::Tab::Files),
+        _ => Err(format!("Unknown startup tab {tab:?}. {USAGE}").into()),
+    }
+}
+
+fn open_overlay(binary: &OsStr, pane: &str, state_dir: PathBuf, tab: ui::Tab) -> Result<()> {
     let overlay = Overlay {
         binary: binary.to_owned(),
         capture: PaneCapture::fetch(binary, pane, None)?,
+        tab,
     };
     let mut file = Builder::new()
         .prefix("overlay-")
@@ -134,6 +156,16 @@ fn copy_target(target: impl AsRef<[u8]>, mut output: impl Write) -> io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_flag_overrides_environment_and_refs_is_the_default() {
+        assert_eq!(startup_tab(&[], None).unwrap(), ui::Tab::Refs);
+        assert_eq!(startup_tab(&[], Some("files")).unwrap(), ui::Tab::Files);
+        let flag = ["--tab".into(), "git".into()];
+        assert_eq!(startup_tab(&flag, Some("files")).unwrap(), ui::Tab::Git);
+        assert!(startup_tab(&[], Some("unknown")).is_err());
+        assert!(startup_tab(&["--tab".into()], None).is_err());
+    }
 
     #[test]
     fn sends_the_full_url_as_osc52() {

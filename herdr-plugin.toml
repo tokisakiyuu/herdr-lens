@@ -2,7 +2,7 @@ id = "rimuru-tui"
 name = "Rimuru Agent Harness"
 version = "0.1.0"
 min_herdr_version = "0.9.5"
-description = "Inspect references in an agent session"
+description = "Agent harness companion: Git diff, syntax-highlighted code & Kitty image preview, and visible session reference extraction"
 platforms = ["linux", "macos"]
 
 [[build]]
@@ -13,6 +13,18 @@ id = "open"
 title = "Open Rimuru Harness"
 contexts = ["pane"]
 command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/rimuru-tui" open']
+
+[[actions]]
+id = "open-git"
+title = "Open Rimuru Git Diff"
+contexts = ["pane"]
+command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/rimuru-tui" open --tab git']
+
+[[actions]]
+id = "open-files"
+title = "Open Rimuru Files"
+contexts = ["pane"]
+command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/rimuru-tui" open --tab files']
 
 [[panes]]
 id = "harness"

@@ -1,5 +1,6 @@
 mod files;
 mod git;
+mod help;
 mod preview;
 mod references;
 
@@ -14,17 +15,22 @@ use ratatui::{
     widgets::Tabs,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Overlay, PaneCapture};
 
 use self::{
     files::Files,
     git::GitView,
+    help::Help,
     preview::{KittyOutput, Picture},
     references::References,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Tab {
+    #[default]
     Refs,
     Git,
     Files,
@@ -37,19 +43,24 @@ pub struct App {
     files: Option<Files>,
     git: Option<GitView>,
     status: Option<String>,
+    help: Option<Help>,
 }
 
 impl App {
     pub fn new(overlay: Overlay) -> Self {
         let refs = References::new(&overlay.capture);
-        Self {
+        let startup = overlay.tab;
+        let mut app = Self {
             overlay,
             tab: Tab::Refs,
             refs,
             files: None,
             git: None,
             status: None,
-        }
+            help: None,
+        };
+        app.switch_tab(startup);
+        app
     }
 
     pub fn run(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
@@ -65,6 +76,9 @@ impl App {
         graphics: &mut KittyOutput<io::Stdout>,
     ) -> io::Result<()> {
         loop {
+            if self.help.is_some() {
+                graphics.clear()?;
+            }
             let mut image_area = None;
             terminal.draw(|frame| image_area = self.draw(frame))?;
             let picture = image_area.and_then(|area| self.picture().map(|picture| (picture, area)));
@@ -82,6 +96,21 @@ impl App {
                 && self.files.as_ref().is_some_and(Files::editing_search)
             {
                 self.files.as_mut().unwrap().handle_key(key);
+                continue;
+            }
+            if let Some(help) = &mut self.help {
+                match key.code {
+                    KeyCode::Char('?' | 'q') | KeyCode::Esc if key.kind == KeyEventKind::Press => {
+                        self.help = None;
+                    }
+                    _ => help.scroll(key.code),
+                }
+                continue;
+            }
+            if key.code == KeyCode::Char('?') {
+                if key.kind == KeyEventKind::Press {
+                    self.help = Some(Help::default());
+                }
                 continue;
             }
             let requested_tab = match key.code {
@@ -233,7 +262,18 @@ impl App {
         if let Some(message) = self.status.as_ref().or(message.as_ref()) {
             frame.render_widget(Line::raw(display_text(message)), status);
         }
+        let searching =
+            self.tab == Tab::Files && self.files.as_ref().is_some_and(Files::editing_search);
+        let hint = if searching {
+            hint
+        } else {
+            format!("? help · {hint}")
+        };
         frame.render_widget(Line::styled(hint, Style::new().fg(Color::Gray)), keys);
+        if let Some(help) = &mut self.help {
+            help.draw(frame);
+            return None;
+        }
         image_area
     }
 }

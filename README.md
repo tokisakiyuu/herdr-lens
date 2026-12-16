@@ -3,6 +3,8 @@
 Rimuru Harness opens a Herdr overlay for the focused pane. The header shows
 the detected agent, its status, the project directory, and the Git branch
 when available. Press `1`, `2`, or `3` to switch between Refs, Git, and Files.
+Press `?` to open keyboard help and `?`, `Esc`, or `q` to close it. While
+editing a Files search, `?` is part of the query.
 
 In Refs, cyan marks URLs and OSC 8 hyperlinks, yellow marks file locations,
 and green marks existing files. Relative paths resolve against the pane's
@@ -67,7 +69,18 @@ printf '%s\n' 'https://example.com Cargo.toml:2:1 ./README.md'
 herdr plugin action invoke rimuru-tui.open
 ```
 
-For a shortcut, add this binding to Herdr's `config.toml` and run
+| Herdr action | Startup tab |
+| --- | --- |
+| `rimuru-tui.open` | Refs by default |
+| `rimuru-tui.open-git` | Git |
+| `rimuru-tui.open-files` | Files |
+
+To change the default, set `RIMURU_TUI_TAB=refs|git|files` in the action's
+environment. The executable also accepts `open --tab refs|git|files`, which
+takes precedence over the environment variable. The Git and Files actions
+pass this flag.
+
+For shortcuts, add these bindings to Herdr's `config.toml` and run
 `herdr server reload-config`.
 
 ```toml
@@ -76,4 +89,16 @@ key = "prefix+shift+u"
 type = "plugin_action"
 command = "rimuru-tui.open"
 description = "Open Rimuru Harness"
+
+[[keys.command]]
+key = "prefix+shift+g"
+type = "plugin_action"
+command = "rimuru-tui.open-git"
+description = "Open Rimuru Git Diff"
+
+[[keys.command]]
+key = "prefix+shift+f"
+type = "plugin_action"
+command = "rimuru-tui.open-files"
+description = "Open Rimuru Files"
 ```
