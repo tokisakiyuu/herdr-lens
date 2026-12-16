@@ -3,7 +3,7 @@ use ratatui::{
     Frame,
     style::Style,
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Block, BorderType, Padding, Paragraph},
 };
 
 use super::theme;
@@ -96,20 +96,57 @@ impl Help {
             lines.extend(shortcuts.iter().map(|text| Line::raw(*text)));
         }
 
-        let area = theme::centered(frame.area(), 54, lines.len() as u16 + 3);
-        let inner = theme::card(
-            frame,
-            area,
-            Line::from(vec![
-                Span::styled("Keyboard shortcuts", Style::new().fg(theme::CYAN).bold()),
-                Span::styled(
-                    "  ·  ↑↓ scroll  ·  ?/Esc close  ·  q quit",
-                    Style::new().fg(theme::TEXT),
-                ),
-            ]),
-        );
+        let title = Line::from(vec![
+            Span::styled(" Keyboard shortcuts", heading),
+            Span::raw("  ·  ↑↓ scroll  ·  ?/Esc close  ·  q quit "),
+        ]);
+        let width = lines.iter().map(Line::width).max().unwrap_or_default() + 4;
+        let width = width.max(title.width() + 2) as u16;
+        let area = theme::centered(frame.area(), width, lines.len() as u16 + 2);
+        let border = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().fg(theme::BLUE))
+            .title(title)
+            .padding(Padding::horizontal(1));
+        let inner = border.inner(area);
+        theme::paint(frame, area, theme::MODAL);
+        frame.render_widget(border, area);
         self.max_offset = (lines.len() as u16).saturating_sub(inner.height);
         self.offset = self.offset.min(self.max_offset);
         frame.render_widget(Paragraph::new(lines).scroll((self.offset, 0)), inner);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    use super::*;
+
+    #[test]
+    fn help_draws_a_distinct_padded_modal_and_keeps_scrolling() {
+        let mut terminal = Terminal::new(TestBackend::new(72, 8)).unwrap();
+        let mut help = Help::default();
+        terminal
+            .draw(|frame| {
+                theme::paint(frame, frame.area(), theme::PANEL);
+                help.draw(frame);
+            })
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let x = (0..72).find(|&x| buffer[(x, 0)].symbol() == "╭").unwrap();
+        assert_eq!(buffer[(x, 0)].fg, theme::BLUE);
+        assert_eq!(buffer[(x, 7)].symbol(), "╰");
+        assert_eq!(buffer[(x + 1, 1)].symbol(), " ");
+        assert_eq!(buffer[(x + 1, 1)].bg, theme::MODAL);
+        assert_eq!(buffer[(x + 2, 1)].symbol(), "G");
+        assert_eq!(buffer[(0, 1)].bg, theme::PANEL);
+
+        help.scroll(KeyCode::Down);
+        terminal.draw(|frame| help.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(x + 2, 1)].symbol(), "1");
+        assert_eq!(buffer[(x, 1)].symbol(), "│");
     }
 }
