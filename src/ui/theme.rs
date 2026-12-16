@@ -10,6 +10,7 @@ use ratatui::{
 pub const BASE: Color = Color::Rgb(0x1a, 0x1b, 0x26);
 pub const PANEL: Color = Color::Rgb(0x1f, 0x23, 0x35);
 pub const BAR: Color = Color::Rgb(0x24, 0x28, 0x3b);
+pub const SELECTION_FOCUS: Color = Color::Rgb(59, 79, 130);
 pub const SELECTED: Color = Color::Rgb(0x2e, 0x3c, 0x64);
 pub const MUTED: Color = Color::Rgb(0x56, 0x5f, 0x89);
 pub const TEXT: Color = Color::Rgb(0xc0, 0xca, 0xf5);

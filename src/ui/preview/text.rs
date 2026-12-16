@@ -290,6 +290,10 @@ impl TextPreview {
             .collect()
     }
 
+    pub(super) fn has_line_selection(&self) -> bool {
+        self.visual.is_some() || !self.selections.is_empty()
+    }
+
     pub(super) fn start_comment(&mut self, path: &Path, base: Option<&Path>) -> bool {
         let Some(index) = self
             .lock_visual()
@@ -307,7 +311,7 @@ impl TextPreview {
             draft: Comment::new(
                 path,
                 base,
-                range,
+                Some(range),
                 selection.comment.as_deref().unwrap_or_default(),
             ),
         });
@@ -627,27 +631,25 @@ impl TextPreview {
         column: Option<usize>,
     ) {
         let (number_width, digits) = gutter;
-        let row_style = if selected {
-            theme::SELECTION
-        } else if index == self.cursor {
-            Style::new().bg(theme::BAR)
-        } else {
-            Style::new()
+        let cursor = index == self.cursor;
+        let row_style = match (selected, cursor) {
+            (true, true) => Style::new().bg(theme::SELECTION_FOCUS),
+            (true, false) => theme::SELECTION,
+            (false, true) => Style::new().bg(theme::PANEL),
+            (false, false) => Style::new(),
         };
         frame.buffer_mut().set_style(row, row_style);
-        let marker = if selected { "┃" } else { " " };
-        let label_style = if selected {
-            row_style.fg(theme::AMBER).bold()
-        } else if index == self.cursor {
-            row_style.fg(theme::CYAN).bold()
-        } else {
-            row_style.fg(theme::MUTED)
+        let label_style = match (selected, cursor) {
+            (true, true) => Style::new().fg(theme::BASE).bg(theme::AMBER).bold(),
+            (true, false) => row_style.fg(theme::AMBER),
+            (false, true) => row_style.fg(theme::CYAN).bold(),
+            (false, false) => row_style.fg(theme::MUTED),
         };
-        let label = Line::styled(format!("{:>digits$} {marker}", index + 1), label_style);
+        let label = Line::styled(format!("{:>digits$}", index + 1), label_style);
         frame.render_widget(
             label,
             Rect {
-                width: number_width,
+                width: number_width.min(digits as u16),
                 ..row
             },
         );
@@ -945,7 +947,8 @@ mod tests {
         assert_eq!((preview.cursor, preview.vertical), (11, 8));
         let gutter = &terminal.backend().buffer()[(0, 3)];
         assert!(gutter.modifier.contains(Modifier::BOLD));
-        assert_eq!(gutter.fg, theme::AMBER);
+        assert_eq!(gutter.fg, theme::BASE);
+        assert_eq!(gutter.bg, theme::AMBER);
         preview.handle_key(input(KeyCode::Char('j')));
         preview.handle_key(input(KeyCode::Up));
         assert_eq!(preview.cursor, 11);
@@ -980,9 +983,10 @@ mod tests {
             .draw(|frame| preview.draw(frame, frame.area()))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(2, 1)].symbol(), "┃");
-        assert_eq!(buffer[(0, 1)].fg, theme::AMBER);
-        assert_eq!(buffer[(29, 1)].bg, theme::SELECTED);
+        assert_eq!(buffer[(2, 1)].symbol(), " ");
+        assert_eq!(buffer[(0, 1)].fg, theme::BASE);
+        assert_eq!(buffer[(0, 1)].bg, theme::AMBER);
+        assert_eq!(buffer[(29, 1)].bg, theme::SELECTION_FOCUS);
         preview.handle_key(input(KeyCode::Char(' ')));
         assert!(preview.selections.is_empty());
 
@@ -1073,7 +1077,7 @@ mod tests {
             });
         }
         preview.handle_comment(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), |text| {
-            assert_eq!(text, format!("@file.txt:17-20 {body} "));
+            assert_eq!(text, format!("[file.txt:17-20]\n{body}"));
             Ok(())
         });
         terminal
@@ -1149,15 +1153,60 @@ mod tests {
         assert_eq!(buffer[(1, 0)].symbol(), "4");
         for row in 0..10 {
             if (3..=6).contains(&row) {
-                assert_eq!(buffer[(0, row)].fg, theme::AMBER);
-                for col in 0..60 {
-                    assert_eq!(buffer[(col, row)].bg, theme::SELECTED, "cell {col},{row}");
+                let cursor = row == 3;
+                assert_eq!(
+                    buffer[(0, row)].fg,
+                    if cursor { theme::BASE } else { theme::AMBER }
+                );
+                assert_eq!(
+                    buffer[(0, row)].bg,
+                    if cursor {
+                        theme::AMBER
+                    } else {
+                        theme::SELECTED
+                    }
+                );
+                assert_eq!(buffer[(2, row)].symbol(), " ");
+                assert_eq!(buffer[(3, row)].symbol(), " ");
+                for col in 2..60 {
+                    assert_eq!(
+                        buffer[(col, row)].bg,
+                        if cursor {
+                            theme::SELECTION_FOCUS
+                        } else {
+                            theme::SELECTED
+                        },
+                        "cell {col},{row}"
+                    );
                 }
             } else {
                 assert_eq!(buffer[(0, row)].fg, theme::MUTED);
                 assert_eq!(buffer[(59, row)].bg, Color::Reset);
             }
         }
+
+        let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+        preview.handle_key(down);
+        terminal
+            .draw(|frame| preview.draw(frame, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(0, 3)].fg, theme::AMBER);
+        assert_eq!(buffer[(59, 3)].bg, theme::SELECTED);
+        assert_eq!(buffer[(0, 4)].fg, theme::BASE);
+        assert!(buffer[(0, 4)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buffer[(59, 4)].bg, theme::SELECTION_FOCUS);
+
+        for _ in 0..3 {
+            preview.handle_key(down);
+        }
+        terminal
+            .draw(|frame| preview.draw(frame, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(0, 7)].fg, theme::CYAN);
+        assert!(buffer[(0, 7)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buffer[(59, 7)].bg, theme::PANEL);
     }
 
     #[test]
@@ -1178,10 +1227,10 @@ mod tests {
         let buffer = terminal.backend().buffer();
         assert_eq!(preview.location_suffix(), ":2-4 (range clipped at EOF)");
         for row in 0..8 {
-            let background = if (1..=3).contains(&row) {
-                theme::SELECTED
-            } else {
-                Color::Reset
+            let background = match row {
+                1 => theme::SELECTION_FOCUS,
+                2..=3 => theme::SELECTED,
+                _ => Color::Reset,
             };
             assert_eq!(buffer[(39, row)].bg, background);
         }

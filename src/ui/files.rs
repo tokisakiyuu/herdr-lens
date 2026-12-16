@@ -171,6 +171,8 @@ pub(super) struct Files {
     preview: Option<Preview>,
     preview_error: Option<String>,
     reviews: HashMap<PathBuf, Vec<Selection>>,
+    file_comments: HashMap<PathBuf, (String, String)>,
+    file_editor: Option<comment::Comment>,
     notice: Option<String>,
 }
 
@@ -192,6 +194,8 @@ impl Files {
             preview: None,
             preview_error: None,
             reviews: HashMap::new(),
+            file_comments: HashMap::new(),
+            file_editor: None,
             notice: None,
         }
     }
@@ -428,7 +432,9 @@ impl Files {
     }
 
     pub fn editing_comment(&self) -> bool {
-        self.fullscreen && self.preview.as_ref().is_some_and(Preview::editing_comment)
+        self.fullscreen
+            && (self.file_editor.is_some()
+                || self.preview.as_ref().is_some_and(Preview::editing_comment))
     }
 
     pub fn handle_review_key(
@@ -437,44 +443,66 @@ impl Files {
         base: Option<&Path>,
         send: impl FnOnce(&str) -> crate::Result<()>,
     ) -> bool {
-        if !self.fullscreen || self.editing_search() {
-            return false;
+        if let Some(editor) = &mut self.file_editor {
+            match editor.handle_key(key, send) {
+                comment::Outcome::Editing => {}
+                comment::Outcome::Cancelled => self.file_editor = None,
+                comment::Outcome::Sent { label, text } => {
+                    if let Some(path) = &self.preview_path {
+                        self.file_comments
+                            .insert(path.clone(), (label.clone(), text));
+                    }
+                    self.file_editor = None;
+                    self.notice = Some(format!("Sent comment on {label} to agent input."));
+                }
+            }
+            return true;
         }
-        let Some(preview) = self.preview.as_mut().filter(|preview| preview.is_text()) else {
-            return false;
-        };
-        if preview.editing_comment() {
-            if let Some(notice) = preview.handle_comment(key, send) {
+        if self.editing_comment() {
+            if let Some(notice) = self
+                .preview
+                .as_mut()
+                .and_then(|preview| preview.handle_comment(key, send))
+            {
                 self.notice = Some(notice);
             }
             return true;
         }
-        if key.kind != KeyEventKind::Press
+        if !matches!(key.code, KeyCode::Char('a' | 'c'))
+            || self.editing_search()
+            || key.kind != KeyEventKind::Press
             || key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
         {
             return false;
         }
-        let Some(path) = self.preview_path.as_deref() else {
-            return false;
+        let Some(path) = self.preview_path.as_deref().filter(|path| path.is_file()) else {
+            self.notice = Some("Select a file first.".into());
+            return true;
         };
-        self.notice = match key.code {
-            KeyCode::Char('c') => (!preview.start_comment(path, base))
-                .then(|| "Choose a selection with [ / ] or select lines with Space or v.".into()),
-            KeyCode::Char('a') => {
-                let ranges = preview.citations();
-                if ranges.is_empty() {
-                    Some("Select lines with Space or v before attaching.".into())
-                } else {
-                    let text = comment::format_citations(path, base, &ranges);
-                    Some(match send(&text) {
-                        Ok(()) => format!("Inserted {} into agent input.", text.trim_end()),
-                        Err(error) => format!("Could not insert references: {error}"),
-                    })
-                }
+        let line_review = self
+            .preview
+            .as_mut()
+            .filter(|preview| self.fullscreen && preview.is_text());
+        self.notice = if key.code == KeyCode::Char('c') {
+            if let Some(preview) = line_review
+                && let Some(started) = preview.start_line_comment(path, base)
+            {
+                (!started).then(|| "Choose a selection with [ / ].".into())
+            } else {
+                let previous = self.file_comments.get(path).map_or("", |(_, text)| text);
+                self.file_editor = Some(comment::Comment::new(path, base, None, previous));
+                self.fullscreen = true;
+                None
             }
-            _ => return false,
+        } else {
+            let ranges = line_review.map_or_else(Vec::new, Preview::citations);
+            let text = comment::format_citations(path, base, &ranges);
+            Some(match send(&text) {
+                Ok(()) => format!("Inserted {} into agent input.", text.replace('\n', " ")),
+                Err(error) => format!("Could not insert references: {error}"),
+            })
         };
         true
     }
@@ -589,11 +617,11 @@ impl Files {
         } else if self.fullscreen && self.preview.as_ref().is_some_and(Preview::is_text) {
             "Space/v select · x remove · [/] jump · a attach · c comment · Esc clear/back · j/k move · h/l scroll · Ctrl+d/u page · g/G ends · y copy".into()
         } else if self.fullscreen {
-            format!("{SCROLL_KEYS} · y copy path · q/Esc back")
+            format!("a attach · c comment · {SCROLL_KEYS} · y copy path · q/Esc back")
         } else if self.editing_search() {
             "Enter confirm · Esc cancel · ↑↓ select".into()
         } else {
-            "j/k select · h/l tree · Enter/z open · / search · . hidden · y copy · r refresh".into()
+            "j/k select · h/l tree · Enter/z open · a attach · c comment · / search · . hidden · y copy · r refresh".into()
         }
     }
 
@@ -698,7 +726,19 @@ impl Files {
         self.draw_preview(frame, preview, false)
     }
 
-    fn draw_preview(&mut self, frame: &mut Frame, area: Rect, focused: bool) -> Option<Rect> {
+    fn draw_preview(&mut self, frame: &mut Frame, mut area: Rect, focused: bool) -> Option<Rect> {
+        if let Some(editor) = &self.file_editor {
+            let [card, body] =
+                Layout::vertical([Constraint::Length(4), Constraint::Min(0)]).areas(area);
+            editor.draw(frame, card);
+            area = body;
+        } else if let Some((label, text)) = self
+            .preview_path
+            .as_ref()
+            .and_then(|path| self.file_comments.get(path))
+        {
+            area = comment::draw_file_comment(frame, area, label, text);
+        }
         if area.is_empty() {
             return None;
         }

@@ -26,6 +26,7 @@ use self::text::TextPreview;
 use super::{display_text, theme};
 
 pub(super) use self::kitty::{KittyOutput, Picture};
+pub(super) use self::rows::wrap_comment;
 pub(super) use self::text::Selection;
 
 pub(super) const SCROLL_KEYS: &str = "hjkl scroll · Ctrl+d/u page · g/G ends";
@@ -99,10 +100,12 @@ impl Preview {
         matches!(&self.content, Content::Text(text) if text.editing_comment())
     }
 
-    pub fn start_comment(&mut self, path: &Path, base: Option<&Path>) -> bool {
+    pub fn start_line_comment(&mut self, path: &Path, base: Option<&Path>) -> Option<bool> {
         match &mut self.content {
-            Content::Text(text) => text.start_comment(path, base),
-            Content::Image(_) => false,
+            Content::Text(text) if text.has_line_selection() => {
+                Some(text.start_comment(path, base))
+            }
+            _ => None,
         }
     }
 

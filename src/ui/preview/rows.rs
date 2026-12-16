@@ -82,7 +82,7 @@ impl Card {
     }
 }
 
-pub(super) fn wrap_comment(text: &str, width: usize) -> Vec<String> {
+pub(in crate::ui) fn wrap_comment(text: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     for line in text.split('\n') {
         let mut row = String::new();

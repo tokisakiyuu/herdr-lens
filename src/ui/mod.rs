@@ -109,6 +109,14 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> bool {
+        self.handle_key_with(key, comment::send_to_pane)
+    }
+
+    fn handle_key_with(
+        &mut self,
+        key: KeyEvent,
+        send: impl FnOnce(&std::ffi::OsStr, &str, &str) -> crate::Result<()>,
+    ) -> bool {
         if matches!(self.tab, Tab::Files) && self.files.as_ref().is_some_and(Files::editing_search)
         {
             self.files.as_mut().unwrap().handle_key(key);
@@ -134,7 +142,7 @@ impl App {
                 .as_mut()
                 .unwrap()
                 .handle_review_key(key, base, |text| {
-                    comment::send_to_pane(&self.overlay.binary, &context.pane_id, text)
+                    send(&self.overlay.binary, &context.pane_id, text)
                 })
             {
                 self.status = None;
@@ -591,15 +599,27 @@ mod tests {
         assert!(screen(&mut app).contains("▎       code.rs"));
     }
 
+    fn press_and_check_paste(app: &mut App, key: KeyCode, expected: &str) {
+        let mut pasted = false;
+        assert!(
+            app.handle_key_with(KeyEvent::new(key, KeyModifiers::NONE), |_, pane, text| {
+                assert_eq!(pane, "w3:p7");
+                assert_eq!(text, expected);
+                pasted = true;
+                Ok(())
+            })
+        );
+        assert!(pasted);
+    }
+
     #[test]
     fn files_escape_clears_link_selection_before_returning_to_the_tree() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("code.rs"), "first\nsecond\nthird").unwrap();
         let mut app = refs_app("code.rs:2", root.path());
         press(&mut app, KeyCode::Enter);
-        assert!(screen(&mut app).contains("2 ┃second"));
+        assert!(screen(&mut app).contains("2  second"));
         press(&mut app, KeyCode::Esc);
-        assert!(!screen(&mut app).contains("2 ┃second"));
         assert!(!screen(&mut app).contains("Files (1)"));
         press(&mut app, KeyCode::Esc);
         assert!(screen(&mut app).contains("Files (1)"));
@@ -626,7 +646,7 @@ mod tests {
         press(&mut app, KeyCode::Char('a'));
         assert_eq!(
             fs::read(&args).unwrap(),
-            b"pane\0send-text\0w3:p7\0@code.rs:2-3 \0"
+            b"pane\0send-text\0w3:p7\0[code.rs:2-3]\0"
         );
 
         press(&mut app, KeyCode::Char('c'));
@@ -634,17 +654,17 @@ mod tests {
         let rows: Vec<_> = editing.lines().collect();
         let anchor = rows
             .iter()
-            .position(|line| line.contains("3 ┃third"))
+            .position(|line| line.contains("3  third"))
             .unwrap();
         assert!(
-            rows[anchor + 1].contains("Comment · code.rs:2-3"),
+            rows[anchor + 1].contains("Comment · [code.rs:2-3]"),
             "{editing}"
         );
         assert!(rows[anchor + 5].contains("4  fourth"), "{editing}");
         press(&mut app, KeyCode::Char('舍'));
         press(&mut app, KeyCode::Esc);
         assert!(!app.files.as_ref().unwrap().editing_comment());
-        assert!(screen(&mut app).contains("3 ┃third"));
+        assert!(screen(&mut app).contains("3  third"));
 
         press(&mut app, KeyCode::Char('c'));
         for ch in "123q?r 检查".chars() {
@@ -653,42 +673,80 @@ mod tests {
         assert!(app.files.as_ref().unwrap().editing_comment());
         assert_eq!(app.tab, Tab::Files);
         assert!(app.help.is_none());
-        press(&mut app, KeyCode::Enter);
+        press_and_check_paste(&mut app, KeyCode::Enter, "[code.rs:2-3]\n123q?r 检查");
         assert!(!app.files.as_ref().unwrap().editing_comment());
         assert_eq!(
             app.files.as_ref().unwrap().status(),
-            Some("Sent comment on code.rs:2-3 to agent input.")
-        );
-        assert_eq!(
-            fs::read(&args).unwrap(),
-            "pane\0send-text\0w3:p7\0@code.rs:2-3 123q?r 检查 \0".as_bytes()
+            Some("Sent comment on [code.rs:2-3] to agent input.")
         );
         press(&mut app, KeyCode::Char('r'));
         let saved = screen(&mut app);
         let rows: Vec<_> = saved.lines().collect();
         let anchor = rows
             .iter()
-            .position(|line| line.contains("3 ┃third"))
+            .position(|line| line.contains("3  third"))
             .unwrap();
         assert!(rows[anchor + 1].contains("Comment sent · :2-3"), "{saved}");
         assert!(rows[anchor + 2].contains("123q?r 检"), "{saved}");
         assert!(rows[anchor + 4].contains("4  fourth"), "{saved}");
 
-        for code in [
-            KeyCode::Char('g'),
-            KeyCode::Char(' '),
-            KeyCode::Char('G'),
-            KeyCode::Char('a'),
-        ] {
+        for code in [KeyCode::Char('g'), KeyCode::Char(' '), KeyCode::Char('G')] {
             press(&mut app, code);
         }
-        assert_eq!(
-            fs::read(&args).unwrap(),
-            b"pane\0send-text\0w3:p7\0@code.rs:1 @code.rs:2-3 \0"
-        );
+        press_and_check_paste(&mut app, KeyCode::Char('a'), "[code.rs:1]\n[code.rs:2-3]");
         press(&mut app, KeyCode::Char('['));
         press(&mut app, KeyCode::Char('x'));
         assert!(!screen(&mut app).contains("Comment sent"));
+    }
+
+    #[test]
+    fn files_attach_and_comment_on_whole_text_and_image_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("code.rs"),
+            "code-first-line\ncode-second-line",
+        )
+        .unwrap();
+        image::DynamicImage::new_rgba8(4, 2)
+            .save(root.path().join("pic.png"))
+            .unwrap();
+        let fake = root.path().join("test-herdr");
+        fs::write(&fake, b"#!/bin/sh\nprintf '%s\\000' \"$@\" > \"$0.args\"\n").unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mut app = refs_app("", root.path());
+        app.overlay.binary = fake.into_os_string();
+        app.overlay.capture.context.pane_id = "w3:p7".into();
+        press(&mut app, KeyCode::Char('3'));
+        for (file, content) in [("code.rs", "code-first-line"), ("pic.png", "4 × 2")] {
+            press(&mut app, KeyCode::Char('a'));
+            assert_eq!(
+                fs::read(root.path().join("test-herdr.args")).unwrap(),
+                format!("pane\0send-text\0w3:p7\0[{file}]\0").as_bytes()
+            );
+            press(&mut app, KeyCode::Char('c'));
+            let editing = screen(&mut app);
+            let label = format!("Comment · [{file}]");
+            assert!(editing.find(&label).unwrap() < editing.find(content).unwrap());
+            for ch in "检查".chars() {
+                press(&mut app, KeyCode::Char(ch));
+            }
+            press_and_check_paste(&mut app, KeyCode::Enter, &format!("[{file}]\n检查"));
+            let saved = screen(&mut app);
+            assert!(
+                saved.find(&format!("Comment sent · [{file}]")).unwrap()
+                    < saved.find(content).unwrap()
+            );
+            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Enter);
+            press(&mut app, KeyCode::Char('c'));
+            assert!(screen(&mut app).contains('检'));
+            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Down);
+        }
     }
 
     #[test]
