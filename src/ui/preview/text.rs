@@ -40,22 +40,40 @@ fn syntax_for(path: &Path, source: &str) -> Option<&'static SyntaxReference> {
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or_default();
-    let alias = match name {
-        "Cargo.lock" => Some("toml"),
-        "Dockerfile" | "Containerfile" => Some("Dockerfile"),
-        "Makefile" | "GNUmakefile" => Some("Makefile"),
-        ".gitignore" => Some("Git Ignore"),
-        _ if name.starts_with("Dockerfile.") || name.starts_with("Containerfile.") => {
-            Some("Dockerfile")
-        }
-        // The fancy-regex bundle excludes the Babel JSX syntax. TSX also parses JSX.
-        _ if ext.eq_ignore_ascii_case("jsx") => Some("tsx"),
-        _ => None,
-    };
-    alias
-        .and_then(|alias| SYNTAXES.find_syntax_by_token(alias))
-        .or_else(|| SYNTAXES.find_syntax_by_extension(name))
+    if let Some(syntax) = SYNTAXES
+        .find_syntax_by_extension(name)
         .or_else(|| SYNTAXES.find_syntax_by_extension(ext))
+    {
+        return Some(syntax);
+    }
+
+    let aliases: &[&str] = match name {
+        "Cargo.lock" => &["toml"],
+        "Dockerfile" | "Containerfile" => &["Dockerfile"],
+        "Makefile" | "GNUmakefile" | "justfile" | "Justfile" => &["Makefile"],
+        ".gitignore" | ".dockerignore" | ".npmignore" | ".prettierignore" | ".eslintignore" => {
+            &["Git Ignore"]
+        }
+        ".prettierrc" | ".eslintrc" | ".babelrc" => &["json"],
+        ".zshrc" | ".zprofile" | ".bashrc" | ".bash_profile" | ".profile" => &["sh"],
+        _ if name == ".env" || name.starts_with(".env.") => &["DotENV", "sh"],
+        _ if name.starts_with("Dockerfile.") || name.starts_with("Containerfile.") => {
+            &["Dockerfile"]
+        }
+        _ => match ext.to_ascii_lowercase().as_str() {
+            "cjs" | "mjs" => &["js"],
+            "cts" | "mts" => &["ts"],
+            // The fancy-regex bundle excludes the Babel JSX syntax. TSX also parses JSX.
+            "jsx" => &["tsx"],
+            "jsonc" | "json5" => &["json"],
+            "mdx" => &["md"],
+            "conf" | "cfg" => &["ini"],
+            _ => &[],
+        },
+    };
+    aliases
+        .iter()
+        .find_map(|alias| SYNTAXES.find_syntax_by_token(alias))
         .or_else(|| {
             source
                 .lines()
@@ -374,7 +392,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_distinct_token_colors_in_toml_typescript_tsx_jsx_and_rust() {
+    fn renders_distinct_token_colors_for_native_syntaxes_and_aliases() {
         for (name, source) in [
             (
                 "Cargo.toml",
@@ -396,6 +414,27 @@ mod tests {
                 "main.rs",
                 "pub fn example() -> &'static str { \"example\" } // comment",
             ),
+            (
+                "app.cjs",
+                "const ready = true; module.exports = { ready, name: 'rimuru' }; // comment",
+            ),
+            (
+                "app.mjs",
+                "export const ready = true; export const name = 'rimuru'; // comment",
+            ),
+            ("app.cts", "export const ready: boolean = true; // comment"),
+            (
+                "app.mts",
+                "export const name: string = 'rimuru'; // comment",
+            ),
+            (
+                "settings.jsonc",
+                "{\n  \"name\": \"rimuru\", // comment\n  \"ready\": true\n}",
+            ),
+            (
+                ".env.local",
+                "# comment\nexport PORT=42\nAPI_URL=\"https://example.com\"\n",
+            ),
         ] {
             let mut preview = TextPreview::new(Path::new(name), source, FileLocation::default());
             let mut terminal = Terminal::new(TestBackend::new(100, 8)).unwrap();
@@ -413,6 +452,52 @@ mod tests {
                 .map(|cell| cell.fg)
                 .collect();
             assert!(colors.len() >= 3, "{name} rendered only {colors:?}");
+        }
+    }
+
+    #[test]
+    fn resolves_aliases_without_replacing_native_syntaxes() {
+        for (name, extension, alias) in [
+            ("app.cjs", "cjs", "js"),
+            ("app.mjs", "mjs", "js"),
+            ("app.cts", "cts", "ts"),
+            ("app.mts", "mts", "ts"),
+            ("app.jsx", "jsx", "tsx"),
+            ("settings.jsonc", "jsonc", "json"),
+            ("settings.json5", "json5", "json"),
+            (".prettierrc", "", "json"),
+            (".eslintrc", "", "json"),
+            (".babelrc", "", "json"),
+            ("README.mdx", "mdx", "md"),
+            (".env", "", "DotENV"),
+            (".env.local", "local", "DotENV"),
+            (".zshrc", "", "sh"),
+            (".zprofile", "", "sh"),
+            (".bashrc", "", "sh"),
+            (".bash_profile", "", "sh"),
+            (".profile", "", "sh"),
+            ("justfile", "", "Makefile"),
+            ("Justfile", "", "Makefile"),
+            (".dockerignore", "", "Git Ignore"),
+            (".npmignore", "", "Git Ignore"),
+            (".prettierignore", "", "Git Ignore"),
+            (".eslintignore", "", "Git Ignore"),
+            ("app.conf", "conf", "ini"),
+            ("app.cfg", "cfg", "ini"),
+        ] {
+            let expected = SYNTAXES
+                .find_syntax_by_extension(name)
+                .or_else(|| SYNTAXES.find_syntax_by_extension(extension))
+                .or_else(|| SYNTAXES.find_syntax_by_token(alias))
+                .unwrap_or_else(|| panic!("No expected syntax for {name}"));
+            let actual =
+                syntax_for(Path::new(name), "").unwrap_or_else(|| panic!("No syntax for {name}"));
+            assert!(
+                std::ptr::eq(actual, expected),
+                "{name} matched {} instead of {}",
+                actual.name,
+                expected.name
+            );
         }
     }
 
