@@ -1,5 +1,6 @@
 use std::{
     ffi::OsStr,
+    fs,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -48,16 +49,17 @@ impl SessionContext {
     }
 
     fn from_response(json: &[u8]) -> Result<Self> {
-        let mut context = serde_json::from_slice::<PaneResponse>(json)?.result.pane;
-        context.git_root = context
-            .working_dir()
-            .and_then(|cwd| git(cwd, &["rev-parse", "--show-toplevel"]))
-            .map(PathBuf::from);
-        context.git_branch = context
-            .git_root
-            .as_deref()
-            .and_then(|root| git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]));
-        Ok(context)
+        let context = serde_json::from_slice::<PaneResponse>(json)?.result.pane;
+        Ok(context.with_git())
+    }
+
+    pub fn with_git(mut self) -> Self {
+        let repository = self.working_dir().and_then(git_repository);
+        (self.git_root, self.git_branch) = match repository {
+            Some((root, branch)) => (Some(root), branch),
+            None => (None, None),
+        };
+        self
     }
 
     pub fn working_dir(&self) -> Option<&Path> {
@@ -71,18 +73,44 @@ impl SessionContext {
     }
 }
 
-fn git(cwd: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        .current_dir(cwd)
-        .args(args)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+fn git_repository(cwd: &Path) -> Option<(PathBuf, Option<String>)> {
+    for directory in cwd.ancestors() {
+        let marker = directory.join(".git");
+        let Ok(metadata) = fs::metadata(&marker) else {
+            continue;
+        };
+        let git_dir = if metadata.is_dir() {
+            marker
+        } else if metadata.is_file() {
+            let Ok(pointer) = fs::read_to_string(&marker) else {
+                continue;
+            };
+            let Some(path) = pointer
+                .trim_end()
+                .strip_prefix("gitdir: ")
+                .filter(|path| !path.is_empty())
+            else {
+                continue;
+            };
+            directory.join(path)
+        } else {
+            continue;
+        };
+        let Ok(head) = fs::read_to_string(git_dir.join("HEAD")) else {
+            continue;
+        };
+        let head = head.trim_end();
+        let branch = head
+            .strip_prefix("ref: refs/heads/")
+            .filter(|branch| !branch.is_empty());
+        if branch.is_some()
+            || head.starts_with("ref: refs/")
+            || (matches!(head.len(), 40 | 64) && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
+            return Some((directory.to_owned(), branch.map(str::to_owned)));
+        }
     }
-    let text = String::from_utf8(output.stdout).ok()?;
-    let text = text.trim_end_matches('\n');
-    (!text.is_empty()).then(|| text.to_owned())
+    None
 }
 
 #[cfg(test)]
@@ -182,6 +210,29 @@ mod tests {
         let detached = SessionContext::from_response(json.as_bytes()).unwrap();
         assert_eq!(detached.git_root, Some(root));
         assert_eq!(detached.git_branch, None);
+    }
+
+    #[test]
+    fn reads_worktree_pointer_relative_to_the_worktree_and_accepts_absolute_pointers() {
+        let directory = tempfile::tempdir().unwrap();
+        let worktree = directory.path().join("checkout");
+        let admin = directory.path().join("repo.git/worktrees/checkout");
+        let nested = worktree.join("nested");
+        fs::create_dir_all(&admin).unwrap();
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(admin.join("HEAD"), "ref: refs/heads/topic/worktree\n").unwrap();
+        for pointer in [
+            "../repo.git/worktrees/checkout".into(),
+            admin.display().to_string(),
+        ] {
+            fs::write(worktree.join(".git"), format!("gitdir: {pointer}\n")).unwrap();
+            assert_eq!(
+                git_repository(&nested),
+                Some((worktree.clone(), Some("topic/worktree".into())))
+            );
+        }
+        fs::write(worktree.join(".git"), "not a Git pointer").unwrap();
+        assert_eq!(git_repository(&nested), None);
     }
 
     #[test]

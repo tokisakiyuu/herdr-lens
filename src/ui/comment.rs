@@ -1,9 +1,4 @@
-use std::{
-    io::{BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
-    path::Path,
-    time::Duration,
-};
+use std::path::Path;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
@@ -235,11 +230,9 @@ pub(super) fn format_review_item(
 }
 
 pub(super) fn send_to_pane(pane: &str, text: &str) -> Result<()> {
-    let socket = std::env::var_os("HERDR_SOCKET_PATH")
-        .ok_or("Herdr socket is required to paste the review.")?;
-    paste_to_agent(pane, text, |method, params| {
-        request(Path::new(&socket), method, params)
-    })
+    let socket =
+        crate::herdr::Socket::from_env().ok_or("Herdr socket is required to paste the review.")?;
+    paste_to_agent(pane, text, |method, params| socket.request(method, params))
 }
 
 fn paste_to_agent(
@@ -265,30 +258,6 @@ fn paste_to_agent(
     )
     .map_err(|error| format!("Review text was pasted, but Shift+Enter failed: {error}"))?;
     Ok(())
-}
-
-fn request(socket: &Path, method: &str, params: serde_json::Value) -> Result<serde_json::Value> {
-    let mut stream = UnixStream::connect(socket)?;
-    let timeout = Some(Duration::from_secs(3));
-    stream.set_read_timeout(timeout)?;
-    stream.set_write_timeout(timeout)?;
-    serde_json::to_writer(
-        &mut stream,
-        &serde_json::json!({
-            "id": "rimuru-tui-review", "method": method, "params": params,
-        }),
-    )?;
-    stream.write_all(b"\n")?;
-    let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line)?;
-    let mut response: serde_json::Value = serde_json::from_str(&line)?;
-    if let Some(message) = response["error"]["message"].as_str() {
-        return Err(message.to_owned().into());
-    }
-    response
-        .as_object_mut()
-        .and_then(|response| response.remove("result"))
-        .ok_or_else(|| format!("Missing result from Herdr {method}").into())
 }
 
 #[cfg(test)]

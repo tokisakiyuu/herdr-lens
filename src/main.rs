@@ -1,6 +1,7 @@
 mod context;
 mod file;
 mod git;
+mod herdr;
 mod refs;
 mod snapshot;
 mod ui;
@@ -16,6 +17,7 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tempfile::Builder;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -38,9 +40,20 @@ struct PaneList {
 
 #[derive(Deserialize)]
 struct ListedPane {
-    pane_id: String,
-    tab_id: String,
+    #[serde(flatten)]
+    context: context::SessionContext,
     label: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SessionSnapshotResult {
+    snapshot: SessionSnapshot,
+}
+
+#[derive(Deserialize)]
+struct SessionSnapshot {
+    panes: Vec<ListedPane>,
+    layouts: Vec<snapshot::PaneLayout>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -71,6 +84,8 @@ struct Overlay {
     capture: PaneCapture,
     #[serde(default)]
     tab: ui::Tab,
+    #[serde(default)]
+    enrich_osc8: bool,
 }
 
 fn main() -> ExitCode {
@@ -152,17 +167,20 @@ fn parse_pane_list(response: &[u8]) -> Result<Vec<ListedPane>> {
 fn overlay_action<'a>(panes: &'a [ListedPane], focused_pane: &str) -> Result<OverlayAction<'a>> {
     let source = panes
         .iter()
-        .find(|pane| pane.pane_id == focused_pane)
+        .find(|pane| pane.context.pane_id == focused_pane)
         .ok_or_else(|| {
             format!("Focused pane {focused_pane} is missing from the Herdr pane list")
         })?;
     if source.label.as_deref() == Some(HARNESS_LABEL) {
-        return Ok(OverlayAction::Close(&source.pane_id));
+        return Ok(OverlayAction::Close(&source.context.pane_id));
     }
     let stale = panes
         .iter()
-        .filter(|pane| pane.tab_id == source.tab_id && pane.label.as_deref() == Some(HARNESS_LABEL))
-        .map(|pane| pane.pane_id.as_str())
+        .filter(|pane| {
+            pane.context.tab_id == source.context.tab_id
+                && pane.label.as_deref() == Some(HARNESS_LABEL)
+        })
+        .map(|pane| pane.context.pane_id.as_str())
         .collect();
     Ok(OverlayAction::Open { stale })
 }
@@ -188,6 +206,82 @@ fn toggle_overlay(
     state_dir: PathBuf,
     tab: ui::Tab,
 ) -> Result<()> {
+    let socket = herdr::Socket::from_env();
+    let session = socket
+        .as_ref()
+        .and_then(|socket| {
+            socket
+                .request::<SessionSnapshotResult>("session.snapshot", json!({}))
+                .ok()
+        })
+        .map(|result| result.snapshot)
+        .filter(|session| {
+            session
+                .panes
+                .iter()
+                .any(|entry| entry.context.pane_id == pane)
+        });
+    let mut session = match session {
+        Some(session) => session,
+        None => SessionSnapshot {
+            panes: list_panes(binary, workspace)?,
+            layouts: Vec::new(),
+        },
+    };
+    let layouts = &session.layouts;
+    let mut closed_stale = false;
+    match overlay_action(&session.panes, pane)? {
+        OverlayAction::Close(overlay) => return close_overlay(binary, overlay),
+        OverlayAction::Open { stale } => {
+            for overlay in stale {
+                closed_stale |= close_overlay(binary, overlay).is_ok();
+            }
+        }
+    }
+    let size = if closed_stale {
+        // Removing a backing split can change the source pane's geometry.
+        socket
+            .as_ref()
+            .and_then(|socket| {
+                socket
+                    .request::<snapshot::LayoutResult>("pane.layout", json!({ "pane_id": pane }))
+                    .ok()
+            })
+            .and_then(|result| result.layout.size_for(pane))
+    } else {
+        layouts.iter().find_map(|layout| layout.size_for(pane))
+    };
+    let initial = socket
+        .as_ref()
+        .zip(size)
+        .and_then(|(socket, size)| snapshot::read_visible(socket, pane, size).ok());
+    let enrich_osc8 = initial.is_some();
+    let capture = match initial {
+        Some(snapshot) => {
+            let source = session
+                .panes
+                .drain(..)
+                .find(|entry| entry.context.pane_id == pane)
+                .ok_or("Source pane is missing from the session snapshot")?;
+            PaneCapture {
+                context: source.context.with_git(),
+                snapshot,
+            }
+        }
+        None => PaneCapture::fetch(binary, pane, size)?,
+    };
+    open_overlay(
+        Overlay {
+            binary: binary.to_owned(),
+            capture,
+            tab,
+            enrich_osc8,
+        },
+        state_dir,
+    )
+}
+
+fn list_panes(binary: &OsStr, workspace: Option<&str>) -> Result<Vec<ListedPane>> {
     let mut list = Command::new(binary);
     list.args(["pane", "list"]);
     if let Some(workspace) = workspace {
@@ -201,24 +295,10 @@ fn toggle_overlay(
         )
         .into());
     }
-    let panes = parse_pane_list(&output.stdout)?;
-    match overlay_action(&panes, pane)? {
-        OverlayAction::Close(overlay) => close_overlay(binary, overlay),
-        OverlayAction::Open { stale } => {
-            for overlay in stale {
-                let _ = close_overlay(binary, overlay);
-            }
-            open_overlay(binary, pane, state_dir, tab)
-        }
-    }
+    parse_pane_list(&output.stdout)
 }
 
-fn open_overlay(binary: &OsStr, pane: &str, state_dir: PathBuf, tab: ui::Tab) -> Result<()> {
-    let overlay = Overlay {
-        binary: binary.to_owned(),
-        capture: PaneCapture::fetch(binary, pane, None)?,
-        tab,
-    };
+fn open_overlay(overlay: Overlay, state_dir: PathBuf) -> Result<()> {
     let mut file = Builder::new()
         .prefix("overlay-")
         .suffix(".json")
@@ -229,7 +309,7 @@ fn open_overlay(binary: &OsStr, pane: &str, state_dir: PathBuf, tab: ui::Tab) ->
         .file_name()
         .and_then(OsStr::to_str)
         .ok_or("Invalid snapshot path")?;
-    let status = Command::new(binary)
+    let status = Command::new(&overlay.binary)
         .args([
             "plugin",
             "pane",
@@ -263,12 +343,12 @@ mod tests {
     fn parses_and_scopes_overlay_cleanup_to_the_source_tab() {
         let panes = parse_pane_list(
             br#"{"id":"cli:pane:list","result":{"type":"pane_list","panes":[
-            {"pane_id":"w1:p1","tab_id":"w1:t1","focused":true},
-            {"pane_id":"w1:p2","tab_id":"w1:t1","label":"Rimuru Harness","focused":false},
-            {"pane_id":"w1:p3","tab_id":"w1:t1","label":"Rimuru Harness","focused":false},
-            {"pane_id":"w1:p4","tab_id":"w1:t1","label":"Editor"},
-            {"pane_id":"w1:p5","tab_id":"w1:t2","label":"Rimuru Harness"},
-            {"pane_id":"w1:p6","tab_id":"w1:t3","label":"Shell"}
+            {"workspace_id":"w1","pane_id":"w1:p1","tab_id":"w1:t1","focused":true},
+            {"workspace_id":"w1","pane_id":"w1:p2","tab_id":"w1:t1","label":"Rimuru Harness","focused":false},
+            {"workspace_id":"w1","pane_id":"w1:p3","tab_id":"w1:t1","label":"Rimuru Harness","focused":false},
+            {"workspace_id":"w1","pane_id":"w1:p4","tab_id":"w1:t1","label":"Editor"},
+            {"workspace_id":"w1","pane_id":"w1:p5","tab_id":"w1:t2","label":"Rimuru Harness"},
+            {"workspace_id":"w1","pane_id":"w1:p6","tab_id":"w1:t3","label":"Shell"}
         ]}}"#,
         )
         .unwrap();

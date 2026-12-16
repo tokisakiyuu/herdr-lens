@@ -7,7 +7,7 @@ mod preview;
 mod references;
 mod theme;
 
-use std::{io, path::PathBuf, time::Duration};
+use std::{io, path::PathBuf, sync::mpsc, thread, time::Duration};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
@@ -20,7 +20,7 @@ use ratatui::{
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
 
-use crate::{Overlay, PaneCapture, refs::FileLocation};
+use crate::{Overlay, PaneCapture, refs::FileLocation, snapshot};
 
 use self::{
     files::Files,
@@ -80,7 +80,9 @@ impl App {
         terminal: &mut DefaultTerminal,
         graphics: &mut KittyOutput<io::Stdout>,
     ) -> io::Result<()> {
-        loop {
+        let mut pending = self.start_osc8_capture();
+        let mut interacted = false;
+        'render: loop {
             if self.help.is_some() || self.leader_open {
                 graphics.clear()?;
             }
@@ -89,25 +91,69 @@ impl App {
             let picture = image_area.and_then(|area| self.picture().map(|picture| (picture, area)));
             graphics.show(picture)?;
 
-            if self.tab == Tab::Refs
-                && self.status.is_some()
-                && !event::poll(Duration::from_secs(3))?
-            {
-                self.status = None;
-                continue;
-            }
-
-            let key = match event::read()? {
-                Event::Resize(..) => {
-                    graphics.resize()?;
-                    continue;
+            loop {
+                if !self.overlay.enrich_osc8 {
+                    pending = None;
                 }
-                Event::Key(key) if key.kind != KeyEventKind::Release => key,
-                _ => continue,
-            };
-            if !self.handle_key(key) {
-                return Ok(());
+                if let Some(receive) = &pending {
+                    if !event::poll(Duration::from_millis(16))? {
+                        match receive.try_recv() {
+                            Ok(frame) => {
+                                pending = None;
+                                self.enrich_osc8(frame, interacted);
+                                continue 'render;
+                            }
+                            Err(mpsc::TryRecvError::Disconnected) => pending = None,
+                            Err(mpsc::TryRecvError::Empty) => {}
+                        }
+                        continue;
+                    }
+                } else if self.tab == Tab::Refs
+                    && self.status.is_some()
+                    && !event::poll(Duration::from_secs(3))?
+                {
+                    self.status = None;
+                    continue 'render;
+                }
+
+                match event::read()? {
+                    Event::Resize(..) => {
+                        graphics.resize()?;
+                        continue 'render;
+                    }
+                    Event::Key(key) if key.kind != KeyEventKind::Release => {
+                        interacted = true;
+                        if !self.handle_key(key) {
+                            return Ok(());
+                        }
+                        continue 'render;
+                    }
+                    _ => {}
+                }
             }
+        }
+    }
+
+    fn start_osc8_capture(&self) -> Option<mpsc::Receiver<snapshot::Snapshot>> {
+        if !self.overlay.enrich_osc8 {
+            return None;
+        }
+        let binary = self.overlay.binary.clone();
+        let pane = self.overlay.capture.context.pane_id.clone();
+        let size = self.overlay.capture.snapshot.size();
+        let (send, receive) = mpsc::channel();
+        thread::spawn(move || {
+            if let Ok(frame) = snapshot::capture(&binary, &pane, Some(size)) {
+                let _ = send.send(frame);
+            }
+        });
+        Some(receive)
+    }
+
+    fn enrich_osc8(&mut self, frame: snapshot::Snapshot, interacted: bool) {
+        if frame.size() == self.overlay.capture.snapshot.size() {
+            self.overlay.capture.snapshot = frame;
+            self.refs.enrich(&self.overlay.capture, interacted);
         }
     }
 
@@ -301,6 +347,7 @@ impl App {
     }
 
     fn refresh(&mut self) {
+        self.overlay.enrich_osc8 = false;
         match PaneCapture::fetch(
             &self.overlay.binary,
             &self.overlay.capture.context.pane_id,
@@ -561,6 +608,7 @@ mod tests {
                 snapshot: parse_frame(240, 10, text).unwrap(),
             },
             tab: Tab::Refs,
+            enrich_osc8: false,
         })
     }
 
@@ -1462,6 +1510,58 @@ mod tests {
     }
 
     #[test]
+    fn osc8_enrichment_docks_only_before_user_interaction() {
+        let root = tempfile::tempdir().unwrap();
+        let full = || {
+            parse_frame(
+                240,
+                10,
+                "\x1b[1;1HTOP\x1b[3;5H\x1b]8;;https://test.example\x07LABEL\x1b]8;;\x07",
+            )
+            .unwrap()
+        };
+        let mut idle = refs_app("TOP\r\n\r\n    LABEL", root.path());
+        assert_eq!(idle.refs.cursor(), (0, 0).into());
+        idle.enrich_osc8(full(), false);
+        assert_eq!(idle.refs.cursor(), (4, 2).into());
+        assert_eq!(
+            idle.overlay.capture.snapshot.url(4, 2),
+            Some("https://test.example")
+        );
+
+        let mut active = refs_app("TOP\r\n\r\n    LABEL", root.path());
+        for key in [
+            KeyCode::Right,
+            KeyCode::Down,
+            KeyCode::Char('v'),
+            KeyCode::Char(' '),
+        ] {
+            press(&mut active, key);
+        }
+        active.enrich_osc8(full(), true);
+        assert_eq!(active.refs.cursor(), (1, 1).into());
+        assert!(active.leader_open);
+        press(&mut active, KeyCode::Esc);
+        assert!(screen(&mut active).contains("References"));
+
+        press(&mut active, KeyCode::Char('3'));
+        active.enrich_osc8(full(), true);
+        assert_eq!(active.tab, Tab::Files);
+        assert_eq!(active.refs.cursor(), (1, 1).into());
+
+        let mut selected = refs_app("\r\n\r\n    https://test.example", root.path());
+        assert_eq!(selected.refs.cursor(), (4, 2).into());
+        let earlier_link = parse_frame(
+            240,
+            10,
+            "\x1b]8;;https://another.example\x07Earlier\x1b]8;;\x07\x1b[3;5Hhttps://test.example",
+        )
+        .unwrap();
+        selected.enrich_osc8(earlier_link, false);
+        assert_eq!(selected.refs.cursor(), (4, 2).into());
+    }
+
+    #[test]
     fn refs_draws_at_original_coordinates_with_and_without_the_drawer() {
         let snapshot = parse_frame(
             90, 12,
@@ -1474,6 +1574,7 @@ mod tests {
                 snapshot,
             },
             tab: Tab::Refs,
+            enrich_osc8: false,
         });
         let mut terminal = Terminal::new(TestBackend::new(90, 12)).unwrap();
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);

@@ -3,7 +3,7 @@ use std::{
     ffi::OsStr,
     io::{self, BufRead, BufReader},
     process::{Command, Stdio},
-    sync::mpsc,
+    sync::{LazyLock, mpsc},
     thread,
     time::Duration,
 };
@@ -17,7 +17,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::Result;
+use crate::{Result, herdr::Socket};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Cell {
@@ -210,12 +210,12 @@ struct LayoutResponse {
 }
 
 #[derive(Deserialize)]
-struct LayoutResult {
-    layout: PaneLayout,
+pub struct LayoutResult {
+    pub layout: PaneLayout,
 }
 
 #[derive(Deserialize)]
-struct PaneLayout {
+pub struct PaneLayout {
     area: Viewport,
     zoomed: bool,
     focused_pane_id: Option<String>,
@@ -253,18 +253,51 @@ fn viewport_from_layout(response: &[u8], pane: &str) -> Result<(u16, u16)> {
     let layout = serde_json::from_slice::<LayoutResponse>(response)?
         .result
         .layout;
-    let entry = layout
-        .panes
-        .iter()
-        .find(|entry| entry.pane_id == pane)
-        .ok_or_else(|| format!("Pane {pane} is missing from its layout"))?;
-    let focused = entry.focused == Some(true) || layout.focused_pane_id.as_deref() == Some(pane);
-    let viewport = if layout.zoomed && focused {
-        &layout.area
-    } else {
-        &entry.rect
-    };
-    Ok((viewport.width, viewport.height))
+    layout
+        .size_for(pane)
+        .ok_or_else(|| format!("Pane {pane} is missing from its layout").into())
+}
+
+impl PaneLayout {
+    pub fn size_for(&self, pane: &str) -> Option<(u16, u16)> {
+        let entry = self.panes.iter().find(|entry| entry.pane_id == pane)?;
+        let focused = entry.focused == Some(true) || self.focused_pane_id.as_deref() == Some(pane);
+        let viewport = if self.zoomed && focused {
+            &self.area
+        } else {
+            &entry.rect
+        };
+        Some((viewport.width, viewport.height))
+    }
+}
+
+#[derive(Deserialize)]
+struct PaneReadResult {
+    read: PaneRead,
+}
+
+#[derive(Deserialize)]
+struct PaneRead {
+    text: String,
+    #[serde(default)]
+    truncated: bool,
+}
+
+pub fn read_visible(socket: &Socket, pane: &str, size: (u16, u16)) -> Result<Snapshot> {
+    let result: PaneReadResult = socket.request(
+        "pane.read",
+        serde_json::json!({
+            "pane_id": pane, "source": "visible", "format": "ansi"
+        }),
+    )?;
+    if result.read.truncated {
+        return Err("Herdr truncated the visible pane snapshot".into());
+    }
+    parse_visible(size, &result.read.text)
+}
+
+fn parse_visible((width, height): (u16, u16), ansi: &str) -> Result<Snapshot> {
+    parse_ansi(width, height, ansi, true)
 }
 
 pub fn capture(binary: &OsStr, pane: &str, original_size: Option<(u16, u16)>) -> Result<Snapshot> {
@@ -321,14 +354,21 @@ pub fn capture(binary: &OsStr, pane: &str, original_size: Option<(u16, u16)>) ->
 }
 
 pub(crate) fn parse_frame(width: u16, height: u16, ansi: &str) -> Result<Snapshot> {
+    parse_ansi(width, height, ansi, false)
+}
+
+fn parse_ansi(width: u16, height: u16, ansi: &str, visible_text: bool) -> Result<Snapshot> {
     if width == 0 || height == 0 {
         return Err("Frame has an empty viewport".into());
     }
-    let tokens = Regex::new(concat!(
-        r"\x1b\]([^\x07\x1b]*)(?:\x07|\x1b\\)|",
-        r"\x1b\[([0-?]*)([ -/]*)([@-~])|",
-        r"(?s:\x1b[P_^X].*?\x1b\\)|\x1b[ -/]*[@-~]|\r|\n|[^\x00-\x1f\x7f]+"
-    ))?;
+    static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\x1b\]([^\x07\x1b]*)(?:\x07|\x1b\\)|",
+            r"\x1b\[([0-?]*)([ -/]*)([@-~])|",
+            r"(?s:\x1b[P_^X].*?\x1b\\)|\x1b[ -/]*[@-~]|\r|\n|[^\x00-\x1f\x7f]+"
+        ))
+        .expect("valid ANSI token pattern")
+    });
     let mut cells = vec![Cell::default(); usize::from(width) * usize::from(height)];
     let mut urls = Vec::new();
     let mut styles = Vec::new();
@@ -337,7 +377,7 @@ pub(crate) fn parse_frame(width: u16, height: u16, ansi: &str) -> Result<Snapsho
     let mut style = 0;
     let (mut col, mut row) = (0u16, 0u16);
     let mut link = None;
-    for token in tokens.captures_iter(ansi) {
+    for token in TOKENS.captures_iter(ansi) {
         let raw = &token[0];
         if let Some(osc) = token.get(1) {
             if let Some(("8", _, target)) = split_osc(osc.as_str()) {
@@ -398,6 +438,13 @@ pub(crate) fn parse_frame(width: u16, height: u16, ansi: &str) -> Result<Snapsho
         } else {
             match raw {
                 "\r" => col = 0,
+                "\n" if visible_text => {
+                    if row == height - 1 {
+                        break;
+                    }
+                    row += 1;
+                    col = 0;
+                }
                 "\n" => row = row.saturating_add(1).min(height - 1),
                 _ if !raw.starts_with('\x1b') => {
                     for grapheme in raw.graphemes(true) {
@@ -469,6 +516,30 @@ mod tests {
         response["result"]["layout"]["zoomed"] = false.into();
         assert_eq!(size(&response, "w1:p1"), (14, 44));
         assert!(viewport_from_layout(&serde_json::to_vec(&response).unwrap(), "missing").is_err());
+    }
+
+    #[test]
+    fn parses_visible_text_from_row_zero_with_line_breaks_and_sgr() {
+        let ansi = "\x1b[38;5;202mTOP\x1b[0m\r\n\n  \x1b[48;2;1;2;3m界\x1b[0m\nLAST\nOVERFLOW";
+        let snapshot = parse_visible((12, 4), ansi).unwrap();
+        assert_eq!(snapshot.cell(0, 0).text, "T");
+        assert_eq!(
+            snapshot.style(snapshot.cell(0, 0)).fg,
+            Some(Color::Indexed(202))
+        );
+        assert_eq!(snapshot.cell(0, 1).text, "");
+        assert_eq!(snapshot.cell(2, 2).text, "界");
+        assert!(snapshot.cell(3, 2).continuation);
+        assert_eq!(
+            snapshot.style(snapshot.cell(2, 2)).bg,
+            Some(Color::Rgb(1, 2, 3))
+        );
+        assert_eq!(snapshot.cell(0, 3).text, "L");
+        assert_eq!(snapshot.cell(4, 3).text, "");
+
+        let leading_blank = parse_visible((8, 2), "\r\n  text").unwrap();
+        assert!(leading_blank.cell(0, 0).text.is_empty());
+        assert_eq!(leading_blank.cell(2, 1).text, "t");
     }
 
     #[test]

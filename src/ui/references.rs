@@ -98,6 +98,23 @@ impl References {
         *self = next;
     }
 
+    pub fn enrich(&mut self, capture: &PaneCapture, interacted: bool) {
+        let had_reference = self.current().is_some();
+        let mut next = Self::new(capture);
+        next.show_list = self.show_list;
+        next.list_focused = self.list_focused;
+        next.browser_access = self.browser_access;
+        next.cursor = self.cursor;
+        *next.list.offset_mut() = self.list.offset();
+        if !interacted && !had_reference && next.current().is_none() && !next.occurrences.is_empty()
+        {
+            next.jump_to(0);
+        } else {
+            next.sync_list();
+        }
+        *self = next;
+    }
+
     pub fn cursor(&self) -> Position {
         self.cursor
     }
