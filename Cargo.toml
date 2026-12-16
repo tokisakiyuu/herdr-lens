@@ -12,7 +12,8 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm"]
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-syntect = { version = "5", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy"] }
+syntect = { version = "5", default-features = false, features = ["regex-fancy"] }
 tempfile = "3"
+two-face = { version = "0.4", default-features = false, features = ["syntect-fancy"] }
 unicode-segmentation = "1"
 unicode-width = "0.2"

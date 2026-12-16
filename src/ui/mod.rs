@@ -142,8 +142,17 @@ impl App {
         if matches!(self.tab, Tab::Files) && self.files.as_mut().unwrap().handle_key(key) {
             return true;
         }
-        if matches!(self.tab, Tab::Git) && self.git.as_mut().unwrap().handle_key(key) {
-            return true;
+        if self.tab == Tab::Git {
+            let git = self.git.as_mut().unwrap();
+            if key.code == KeyCode::Char('o') && key.kind == KeyEventKind::Press {
+                if let Some((path, location)) = git.file_to_open() {
+                    self.open_file(path, location);
+                }
+                return true;
+            }
+            if git.handle_key(key) {
+                return true;
+            }
         }
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => return false,
@@ -462,7 +471,7 @@ mod tests {
         assert!(screen(&mut app).contains(".my file.rs:2:3"));
         press(&mut app, KeyCode::Esc);
         let listing = screen(&mut app);
-        assert!(listing.contains("▎ .my file.rs"), "{listing}");
+        assert!(listing.contains("▎   .my file.rs"), "{listing}");
         assert!(listing.contains("all files"));
         assert!(!listing.contains("No matching files"));
     }
@@ -522,6 +531,37 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.tab, Tab::Files);
         assert!(screen(&mut app).contains("Directory:"));
+    }
+
+    #[test]
+    fn git_open_moves_to_the_file_tree_at_the_diff_location() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        std::fs::create_dir_all(root.join("src/deep")).unwrap();
+        std::fs::write(root.join("src/deep/code.rs"), "fn example() {}\n").unwrap();
+        for args in [&["init", "-q"][..], &["add", "src/deep/code.rs"][..]] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(root)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
+        let mut app = refs_app("", root);
+        app.overlay.capture.context.git_root = Some(root.to_owned());
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Enter);
+        assert!(!screen(&mut app).contains("code.rs"));
+        press(&mut app, KeyCode::Char('2'));
+        assert!(screen(&mut app).contains("Staged"));
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.tab, Tab::Files);
+        assert!(screen(&mut app).contains("code.rs:1"));
+        press(&mut app, KeyCode::Esc);
+        assert!(screen(&mut app).contains("▎       code.rs"));
     }
 
     #[test]

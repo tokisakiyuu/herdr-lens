@@ -44,23 +44,33 @@ inline on terminals with Kitty graphics support.
 | `Enter` / `z` | Expand or restore the diff panel |
 | `j` / `k`, `Ctrl+d` / `Ctrl+u`, `g` / `G`, `h` / `l` | Scroll the expanded diff |
 | `[` / `]` | Jump to the previous or next hunk |
-| `o` | Open the working-tree file at the visible hunk's new-side line |
+| `o` | Open the working-tree file in Files at the visible hunk's new-side line |
 | `y` | Copy the selected file's absolute path via OSC 52 |
 | `r` | Refresh the Git status, diff, and source pane context |
-| `q` / `Esc` | Close the file popup, return to the list, or exit |
+| `q` / `Esc` | Return from the expanded diff to the list, or exit |
 
 ## Files and previews
 
-Files browses the Git root or the pane's working directory. Move with `j`/`k`
-or the arrow keys to update the preview. Press `/` to filter paths, `Enter` to
-confirm the filter, or `Esc` to cancel or clear it. Press `.` to include hidden
-and ignored files, `r` to rescan, and `y` to copy the selected path. Press
-`Enter` or `z` to expand the preview and `q` or `Esc` to return to the list.
+Files shows a collapsible tree rooted at the Git root or the pane's working
+directory. Folders appear before files at each level. Projects with up to 150
+files start fully expanded. Larger projects start with top-level folders
+expanded.
 
-Refs opens local paths and `file://` links in the Files preview. Line and
-column references jump to their location, including links to files outside
-the project. Text previews show syntax highlighting and line numbers. In an
-expanded preview, use `j`/`k` to scroll, `Ctrl+d`/`Ctrl+u` for half
+| Key | Files action |
+| --- | --- |
+| `j` / `k` / `↓` / `↑` | Select a node and preview the file or see a directory summary |
+| `Enter` / `Space` | Toggle the selected folder |
+| `l` / `→` | Expand a folder or move to its first visible child |
+| `h` / `←` | Collapse an expanded folder or move to its parent |
+| `/` | Filter paths and expand matching branches. `Enter` confirms, and `Esc` cancels or clears the filter |
+| `Enter` / `z` | Expand the selected file preview. `q` / `Esc` returns to the tree |
+| `.` / `r` / `y` | Toggle hidden and ignored files, refresh the tree, or copy the selected absolute path |
+
+Refs and Git jumps expand the target's parent folders and select the file.
+Line and column references also work for files outside the project. Text
+previews use the Dracula theme and the extended two-face syntax set, including
+TOML, TypeScript, TSX, JSX, Rust, and Dockerfiles. In an expanded preview, use
+`j`/`k` to scroll, `Ctrl+d`/`Ctrl+u` for half
 pages, `g`/`G` to jump to the ends, and `h`/`l` to scroll horizontally.
 Text previews support UTF-8 files up to 4 MiB. Image previews support PNG,
 JPEG, GIF, WebP, BMP, and ICO up to 32 MiB and 16 megapixels. Animated images

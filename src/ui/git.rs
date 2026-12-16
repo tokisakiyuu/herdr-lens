@@ -37,7 +37,6 @@ pub(super) struct GitView {
     detail: Option<Detail>,
     scroll: DiffScroll,
     fullscreen: bool,
-    popup: Option<Preview>,
     notice: Option<String>,
 }
 
@@ -52,7 +51,6 @@ impl GitView {
             detail: None,
             scroll: DiffScroll::default(),
             fullscreen: false,
-            popup: None,
             notice: None,
         };
         view.refresh(context);
@@ -106,7 +104,6 @@ impl GitView {
     }
 
     pub fn leave(&mut self) {
-        self.popup = None;
         self.fullscreen = false;
         self.notice = None;
     }
@@ -127,7 +124,6 @@ impl GitView {
 
     fn load_detail(&mut self) {
         self.scroll = DiffScroll::default();
-        self.popup = None;
         self.detail = self
             .root
             .as_deref()
@@ -161,14 +157,6 @@ impl GitView {
 
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
         self.notice = None;
-        if let Some(popup) = &mut self.popup {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => self.popup = None,
-                _ => popup.handle_key(key),
-            }
-            return true;
-        }
-
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') if self.fullscreen => self.fullscreen = false,
             KeyCode::Esc | KeyCode::Char('q') => return false,
@@ -178,7 +166,6 @@ impl GitView {
             {
                 self.fullscreen = !self.fullscreen;
             }
-            KeyCode::Char('o') if key.kind == KeyEventKind::Press => self.open_file(),
             KeyCode::Char('y') if key.kind == KeyEventKind::Press => {
                 if let Some(path) = self.full_path() {
                     self.notice = Some(
@@ -206,30 +193,22 @@ impl GitView {
         true
     }
 
-    fn open_file(&mut self) {
-        let Some(path) = self.full_path() else {
-            return;
-        };
+    pub fn file_to_open(&self) -> Option<(PathBuf, FileLocation)> {
+        let path = self.full_path()?;
         let row = match &self.detail {
             Some(Detail::Patch(diff)) => self.scroll.target_row(diff),
             _ => None,
         };
-        match Preview::open(
-            &path,
+        Some((
+            path,
             FileLocation {
                 row,
                 ..FileLocation::default()
             },
-        ) {
-            Ok(preview) => self.popup = Some(preview),
-            Err(error) => self.notice = Some(format!("{error} · {}", path.display())),
-        }
+        ))
     }
 
     pub fn picture(&self) -> Option<&Picture> {
-        if let Some(popup) = &self.popup {
-            return popup.picture();
-        }
         match &self.detail {
             Some(Detail::Image(preview)) => preview.picture(),
             _ => None,
@@ -237,13 +216,12 @@ impl GitView {
     }
 
     pub fn hint(&self) -> String {
-        if self.popup.is_some() {
-            return format!("{SCROLL_KEYS} · q/Esc back");
-        }
         if self.fullscreen {
-            return format!("{SCROLL_KEYS} · [/] hunks · o open · y copy · r refresh · q/Esc back");
+            return format!(
+                "{SCROLL_KEYS} · [/] hunks · o Files · y copy · r refresh · q/Esc back"
+            );
         }
-        "j/k select · Enter/z expand · [/] hunks · o open · y copy · r refresh".into()
+        "j/k select · Enter/z expand · [/] hunks · o Files · y copy · r refresh".into()
     }
 
     pub fn status(&self) -> Option<&str> {
@@ -274,11 +252,7 @@ impl GitView {
             self.draw_list(frame, list);
             detail
         };
-        let image_area = self.draw_detail(frame, detail);
-        match &mut self.popup {
-            Some(popup) => popup.draw_popup(frame, area),
-            None => image_area,
-        }
+        self.draw_detail(frame, detail)
     }
 
     fn draw_list(&mut self, frame: &mut Frame, area: Rect) {
@@ -603,15 +577,9 @@ mod tests {
         view.handle_key(key(KeyCode::Char('[')));
         assert_eq!(view.scroll.top, first);
         view.handle_key(key(KeyCode::Char(']')));
-        view.handle_key(key(KeyCode::Char('o')));
-        terminal
-            .draw(|frame| {
-                view.draw(frame, frame.area());
-            })
-            .unwrap();
-        assert!(screen(&terminal, "two hunks.rs:33"));
-        view.handle_key(key(KeyCode::Esc));
-        assert!(view.popup.is_none() && view.fullscreen);
+        let (path, location) = view.file_to_open().unwrap();
+        assert_eq!(path, file);
+        assert_eq!(location.row, Some(33));
         view.handle_key(key(KeyCode::Esc));
         assert!(!view.fullscreen);
         view.handle_key(key(KeyCode::Down));

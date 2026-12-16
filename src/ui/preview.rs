@@ -122,18 +122,6 @@ impl Preview {
             }
         }
     }
-
-    pub fn draw_popup(&mut self, frame: &mut Frame, area: Rect) -> Option<Rect> {
-        if area.width < 6 || area.height < 3 {
-            return None;
-        }
-        let area = theme::centered(
-            area,
-            area.width.saturating_sub(area.width / 10),
-            area.height.saturating_sub(area.height / 10),
-        );
-        self.draw(frame, area, true)
-    }
 }
 
 #[cfg(test)]

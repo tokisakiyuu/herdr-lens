@@ -35,13 +35,15 @@ const GROUPS: &[(&str, &[&str])] = &[
             "j/k / arrows    Select changed file",
             "Enter / z       Expand diff",
             "[ / ]           Previous / next hunk",
-            "o / y           Open at hunk / copy path",
+            "o / y           Open in Files / copy path",
         ],
     ),
     (
         "Files",
         &[
-            "j/k / arrows    Select file",
+            "j/k / ↑↓        Select tree node",
+            "Enter / Space   Toggle directory",
+            "h/l / ←→        Collapse / expand or navigate",
             "/               Search (Enter confirm, Esc cancel)",
             ".               Toggle hidden and ignored files",
             "Enter / z / y   Expand preview / copy path",

@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
 };
@@ -8,7 +9,8 @@ use ignore::WalkBuilder;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    text::Line,
+    style::Style,
+    text::{Line, Span},
     widgets::{List, ListState, Paragraph},
 };
 
@@ -20,75 +22,149 @@ use super::{
     theme,
 };
 
-struct FileEntry {
+struct Node {
     relative: PathBuf,
-    display: String,
+    name: String,
     searchable: String,
+    directory: bool,
+    parent: Option<usize>,
+    depth: usize,
+    children: Vec<usize>,
 }
 
-impl FileEntry {
-    fn new(relative: PathBuf) -> Self {
-        let display = display_text(&relative.to_string_lossy());
-        let searchable = relative.to_string_lossy().to_lowercase();
-        Self {
-            relative,
-            display,
-            searchable,
-        }
-    }
+#[derive(Default)]
+struct FileTree {
+    nodes: Vec<Node>,
+    roots: Vec<usize>,
+    by_path: HashMap<PathBuf, usize>,
+    file_count: usize,
+    errors: usize,
 }
 
-fn collect_files(root: &Path, show_all: bool) -> (Vec<FileEntry>, usize) {
-    let mut entries = Vec::new();
-    let mut errors = 0;
-    for item in WalkBuilder::new(root)
-        .require_git(false)
-        .standard_filters(!show_all)
-        .build()
-    {
-        let entry = match item {
-            Ok(entry) => entry,
-            Err(_) => {
-                errors += 1;
+impl FileTree {
+    fn scan(root: &Path, show_all: bool) -> Self {
+        let mut tree = Self::default();
+        for item in WalkBuilder::new(root)
+            .require_git(false)
+            .standard_filters(!show_all)
+            .build()
+        {
+            let entry = match item {
+                Ok(entry) => entry,
+                Err(_) => {
+                    tree.errors += 1;
+                    continue;
+                }
+            };
+            if entry.error().is_some() {
+                tree.errors += 1;
+            }
+            if entry.depth() == 0 {
                 continue;
             }
+            let Some(kind) = entry.file_type() else {
+                continue;
+            };
+            let directory = kind.is_dir();
+            let path = entry.path();
+            if !(directory || kind.is_file() || (kind.is_symlink() && path.is_file())) {
+                continue;
+            }
+            if let Ok(relative) = path.strip_prefix(root) {
+                tree.insert(relative, directory, entry.depth() - 1);
+            }
+        }
+        let nodes = &tree.nodes;
+        let sort = |children: &mut Vec<usize>| {
+            children.sort_unstable_by(|&a, &b| {
+                let a = &nodes[a];
+                let b = &nodes[b];
+                (!a.directory, a.relative.file_name()).cmp(&(!b.directory, b.relative.file_name()))
+            });
         };
-        if entry.error().is_some() {
-            errors += 1;
+        // Keep the scan's parent-before-child order for search ancestor propagation.
+        let mut children: Vec<_> = tree.nodes.iter().map(|_| Vec::new()).collect();
+        for (index, node) in nodes.iter().enumerate() {
+            if let Some(parent) = node.parent {
+                children[parent].push(index);
+            } else {
+                tree.roots.push(index);
+            }
         }
-        let path = entry.path();
-        if entry
-            .file_type()
-            .is_some_and(|kind| kind.is_file() || (kind.is_symlink() && path.is_file()))
-            && let Ok(relative) = path.strip_prefix(root)
-        {
-            entries.push(FileEntry::new(relative.to_owned()));
+        sort(&mut tree.roots);
+        children.iter_mut().for_each(sort);
+        for (node, children) in tree.nodes.iter_mut().zip(children) {
+            node.children = children;
         }
+        tree
     }
-    entries.sort_unstable_by(|a, b| a.relative.cmp(&b.relative));
-    (entries, errors)
-}
 
-fn matching(entries: &[FileEntry], query: &str) -> Vec<usize> {
-    let query = query.to_lowercase();
-    let terms: Vec<_> = query.split_whitespace().collect();
-    entries
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| terms.iter().all(|term| entry.searchable.contains(term)))
-        .map(|(index, _)| index)
-        .collect()
+    fn insert(&mut self, relative: &Path, directory: bool, depth: usize) {
+        let parent = relative
+            .parent()
+            .and_then(|path| self.by_path.get(path).copied());
+        let node = Node {
+            relative: relative.to_owned(),
+            name: display_text(
+                &relative
+                    .file_name()
+                    .unwrap_or(relative.as_os_str())
+                    .to_string_lossy(),
+            ),
+            searchable: relative.to_string_lossy().to_lowercase(),
+            directory,
+            parent,
+            depth,
+            children: Vec::new(),
+        };
+        self.by_path.insert(node.relative.clone(), self.nodes.len());
+        self.nodes.push(node);
+        self.file_count += usize::from(!directory);
+    }
+
+    fn visible(&self, expanded: &HashSet<PathBuf>, query: &str) -> Vec<usize> {
+        let query = query.to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
+        let included = if terms.is_empty() {
+            None
+        } else {
+            let mut included = vec![false; self.nodes.len()];
+            for (index, node) in self.nodes.iter().enumerate().rev() {
+                if included[index] || terms.iter().all(|term| node.searchable.contains(term)) {
+                    included[index] = true;
+                    if let Some(parent) = node.parent {
+                        included[parent] = true;
+                    }
+                }
+            }
+            Some(included)
+        };
+        let mut visible = Vec::new();
+        let mut stack: Vec<_> = self.roots.iter().rev().copied().collect();
+        while let Some(index) = stack.pop() {
+            if included.as_ref().is_some_and(|included| !included[index]) {
+                continue;
+            }
+            let node = &self.nodes[index];
+            visible.push(index);
+            if included.is_some() || expanded.contains(&node.relative) {
+                stack.extend(node.children.iter().rev().copied());
+            }
+        }
+        visible
+    }
 }
 
 pub(super) struct Files {
     root: Option<PathBuf>,
-    entries: Vec<FileEntry>,
+    tree: FileTree,
+    expanded: HashSet<PathBuf>,
+    initialized: bool,
     visible: Vec<usize>,
     list: ListState,
     query: String,
     search_before_edit: Option<String>,
     show_all: bool,
-    scan_errors: usize,
     fullscreen: bool,
     preview_path: Option<PathBuf>,
     preview_location: FileLocation,
@@ -101,13 +177,14 @@ impl Files {
     pub fn new(context: &SessionContext) -> Self {
         Self {
             root: project_root(context),
-            entries: Vec::new(),
+            tree: FileTree::default(),
+            expanded: HashSet::new(),
+            initialized: false,
             visible: Vec::new(),
             list: ListState::default(),
             query: String::new(),
             search_before_edit: None,
             show_all: false,
-            scan_errors: 0,
             fullscreen: false,
             preview_path: None,
             preview_location: FileLocation::default(),
@@ -121,6 +198,8 @@ impl Files {
         let root = project_root(context);
         if self.root != root {
             self.root = root;
+            self.expanded.clear();
+            self.initialized = false;
             self.refresh();
         }
     }
@@ -143,37 +222,53 @@ impl Files {
     }
 
     fn scan(&mut self) {
-        (self.entries, self.scan_errors) = self
+        self.tree = self
             .root
             .as_deref()
-            .map(|root| collect_files(root, self.show_all))
+            .map(|root| FileTree::scan(root, self.show_all))
             .unwrap_or_default();
+        if !self.initialized {
+            self.expanded.extend(
+                self.tree
+                    .nodes
+                    .iter()
+                    .filter(|node| {
+                        node.directory && (self.tree.file_count <= 150 || node.depth == 0)
+                    })
+                    .map(|node| node.relative.clone()),
+            );
+            self.initialized = true;
+        }
     }
 
     pub fn open_file(&mut self, mut path: PathBuf, location: FileLocation) {
         self.search_before_edit = None;
         self.notice = None;
         if let Some(relative) = self.relative_path(&path).filter(|_| path.is_file()) {
-            let listed = |files: &Self| {
-                files
-                    .entries
-                    .binary_search_by(|entry| entry.relative.cmp(&relative))
-                    .is_ok()
-            };
-            if !listed(self) {
+            if !self.tree.by_path.contains_key(&relative) {
                 self.scan();
-                if !listed(self) && !self.show_all {
+                if !self.tree.by_path.contains_key(&relative) && !self.show_all {
                     self.show_all = true;
                     self.scan();
                 }
             }
-            self.select_filtered(Some(&relative));
-            if self.selected_relative() != Some(&relative) && listed(self) {
-                self.query.clear();
+            if let Some(&index) = self.tree.by_path.get(&relative) {
+                let mut parent = self.tree.nodes[index].parent;
+                while let Some(index) = parent {
+                    let node = &self.tree.nodes[index];
+                    self.expanded.insert(node.relative.clone());
+                    parent = node.parent;
+                }
                 self.select_filtered(Some(&relative));
-            }
-            if self.selected_relative() == Some(&relative) {
-                path = self.selected_path().unwrap();
+                if self.selected_relative() != Some(&relative) {
+                    self.query.clear();
+                    self.select_filtered(Some(&relative));
+                }
+                if let Some(selected) = self.selected_path() {
+                    path = selected;
+                }
+            } else {
+                self.select_filtered(None);
             }
         }
         self.fullscreen = true;
@@ -196,11 +291,13 @@ impl Files {
             .map(Path::to_owned)
     }
 
+    fn selected_node(&self) -> Option<&Node> {
+        let index = *self.visible.get(self.list.selected()?)?;
+        self.tree.nodes.get(index)
+    }
+
     fn selected_relative(&self) -> Option<&Path> {
-        self.list
-            .selected()
-            .and_then(|position| self.visible.get(position))
-            .map(|&index| self.entries[index].relative.as_path())
+        self.selected_node().map(|node| node.relative.as_path())
     }
 
     fn apply_filter(&mut self) {
@@ -210,14 +307,58 @@ impl Files {
     }
 
     fn select_filtered(&mut self, selected: Option<&Path>) {
-        self.visible = matching(&self.entries, &self.query);
+        self.visible = self.tree.visible(&self.expanded, &self.query);
         let index = selected.and_then(|selected| {
-            self.visible
-                .iter()
-                .position(|&index| self.entries[index].relative == selected)
+            selected.ancestors().find_map(|path| {
+                let index = self.tree.by_path.get(path)?;
+                self.visible.iter().position(|visible| visible == index)
+            })
         });
         self.list
             .select(index.or_else(|| (!self.visible.is_empty()).then_some(0)));
+    }
+
+    fn toggle_directory(&mut self, open_child: bool) {
+        let Some(node) = self.selected_node().filter(|node| node.directory) else {
+            return;
+        };
+        if self.is_expanded(node)
+            && open_child
+            && let Some(next) = self
+                .list
+                .selected()
+                .and_then(|index| self.visible.get(index + 1))
+            && self.tree.nodes[*next].parent == self.tree.by_path.get(&node.relative).copied()
+        {
+            self.step(true);
+            return;
+        }
+        if self.query.trim().is_empty() {
+            let path = node.relative.clone();
+            if !self.expanded.remove(&path) {
+                self.expanded.insert(path);
+            }
+            self.apply_filter();
+        }
+    }
+
+    fn left(&mut self) {
+        let Some(node) = self.selected_node() else {
+            return;
+        };
+        if node.directory && self.query.trim().is_empty() && self.expanded.contains(&node.relative)
+        {
+            self.toggle_directory(false);
+        } else if let Some(parent) = node.parent
+            && let Some(index) = self.visible.iter().position(|&index| index == parent)
+        {
+            self.list.select(Some(index));
+            self.update_preview();
+        }
+    }
+
+    fn is_expanded(&self, node: &Node) -> bool {
+        !self.query.trim().is_empty() || self.expanded.contains(&node.relative)
     }
 
     fn selected_path(&self) -> Option<PathBuf> {
@@ -308,7 +449,7 @@ impl Files {
             if let Some(path) = &self.preview_path {
                 self.notice = Some(
                     match copy_target(path.as_os_str().as_encoded_bytes(), io::stdout().lock()) {
-                        Ok(()) => "Sent file path to terminal clipboard.".into(),
+                        Ok(()) => "Sent path to terminal clipboard.".into(),
                         Err(error) => format!("Copy failed: {error}"),
                     },
                 );
@@ -340,8 +481,16 @@ impl Files {
                 self.show_all = !self.show_all;
                 self.refresh();
             }
+            KeyCode::Enter | KeyCode::Char(' ')
+                if self.selected_node().is_some_and(|node| node.directory) =>
+            {
+                self.toggle_directory(false);
+            }
+            KeyCode::Right | KeyCode::Char('l') => self.toggle_directory(true),
+            KeyCode::Left | KeyCode::Char('h') => self.left(),
             KeyCode::Enter | KeyCode::Char('z')
-                if key.kind == KeyEventKind::Press && self.preview_path.is_some() =>
+                if key.kind == KeyEventKind::Press
+                    && self.selected_node().is_some_and(|node| !node.directory) =>
             {
                 self.fullscreen = true;
             }
@@ -365,7 +514,7 @@ impl Files {
         } else if self.editing_search() {
             "Enter confirm · Esc cancel · ↑↓ select".into()
         } else {
-            "j/k select · / search · . hidden/ignored · Enter/z expand · y copy · r refresh".into()
+            "j/k select · h/l tree · Enter/z open · / search · . hidden · y copy · r refresh".into()
         }
     }
 
@@ -382,14 +531,21 @@ impl Files {
         } else {
             Layout::horizontal([Constraint::Percentage(36), Constraint::Min(18)]).areas(area)
         };
-        let count = if self.query.is_empty() {
-            self.entries.len().to_string()
+        let total = self.tree.file_count;
+        let count = if self.query.trim().is_empty() {
+            total.to_string()
         } else {
-            format!("{}/{}", self.visible.len(), self.entries.len())
+            let matches = self
+                .visible
+                .iter()
+                .filter(|&&index| !self.tree.nodes[index].directory)
+                .count();
+            format!("{matches}/{total}")
         };
         let visibility = if self.show_all { " · all files" } else { "" };
-        let scan = if self.scan_errors > 0 {
-            format!(" · {} scan errors", self.scan_errors)
+        let errors = self.tree.errors;
+        let scan = if errors > 0 {
+            format!(" · {errors} scan errors")
         } else {
             String::new()
         };
@@ -428,7 +584,26 @@ impl Files {
                     .iter()
                     .skip(offset)
                     .take(capacity)
-                    .map(|&index| Line::raw(self.entries[index].display.as_str()))
+                    .map(|&index| {
+                        let node = &self.tree.nodes[index];
+                        let color = if node.directory {
+                            theme::BLUE
+                        } else {
+                            theme::TEXT
+                        };
+                        let icon = if !node.directory {
+                            "  "
+                        } else if self.is_expanded(node) {
+                            "▾ "
+                        } else {
+                            "▸ "
+                        };
+                        Line::from(vec![
+                            Span::raw("  ".repeat(node.depth)),
+                            Span::styled(icon, Style::new().fg(color)),
+                            Span::styled(node.name.as_str(), Style::new().fg(color)),
+                        ])
+                    })
                     .collect::<Vec<_>>();
                 let mut state = ListState::default().with_selected(Some(selected - offset));
                 frame.render_stateful_widget(
@@ -450,6 +625,27 @@ impl Files {
         }
         if let Some(preview) = &mut self.preview {
             return preview.draw(frame, area, focused);
+        }
+        if !focused
+            && let Some(directory) = self.selected_node().filter(|node| node.directory)
+            && let Some(path) = self.selected_path()
+        {
+            let dirs = directory
+                .children
+                .iter()
+                .filter(|&&index| self.tree.nodes[index].directory)
+                .count();
+            let files = directory.children.len() - dirs;
+            let body = theme::section(frame, area, "Directory", theme::BASE);
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "{}\nDirectories {dirs} · Files {files}",
+                    display_text(&path.to_string_lossy())
+                ))
+                .wrap(ratatui::widgets::Wrap { trim: true }),
+                body,
+            );
+            return None;
         }
         let text = self
             .preview_error
@@ -476,72 +672,206 @@ fn project_root(context: &SessionContext) -> Option<PathBuf> {
 mod tests {
     use std::fs;
 
+    use ratatui::{Terminal, backend::TestBackend};
+
     use super::*;
 
-    #[test]
-    fn honors_ignore_rules_and_hidden_paths_until_toggled() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        fs::create_dir(root.join("src")).unwrap();
-        fs::write(root.join(".gitignore"), "ignored.rs\n").unwrap();
-        for path in ["src/lib.rs", "ignored.rs", ".hidden"] {
-            fs::write(root.join(path), "").unwrap();
-        }
-        let (files, errors) = collect_files(root, false);
-        assert_eq!(errors, 0);
-        assert_eq!(
-            files
-                .iter()
-                .map(|entry| entry.display.as_str())
-                .collect::<Vec<_>>(),
-            ["src/lib.rs"]
-        );
-        let (all, _) = collect_files(root, true);
-        assert_eq!(
-            all.iter()
-                .map(|entry| entry.display.as_str())
-                .collect::<Vec<_>>(),
-            [".gitignore", ".hidden", "ignored.rs", "src/lib.rs"]
-        );
+    fn write(root: &Path, path: &str, text: &str) {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
 
-    #[test]
-    fn searches_case_insensitive_substrings_in_project_relative_paths() {
-        let files: Vec<_> = ["README.md", "src/main.rs", "src/Mail.rs", "tests/main.rs"]
-            .into_iter()
-            .map(|path| FileEntry::new(path.into()))
-            .collect();
-        assert_eq!(matching(&files, "  MAIN SRC "), [1]);
-        assert_eq!(matching(&files, "mAi"), [1, 2, 3]);
-        assert!(matching(&files, "docs").is_empty());
-        assert_eq!(matching(&files, ""), [0, 1, 2, 3]);
-    }
-
-    #[test]
-    fn prefers_git_root_and_preserves_confirmed_filter_when_cancelling_an_edit() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        fs::write(root.join("main.rs"), "").unwrap();
-        fs::write(root.join("README.md"), "").unwrap();
-        let context = SessionContext {
+    fn browse(root: &Path) -> Files {
+        let mut files = Files::new(&SessionContext {
             git_root: Some(root.to_owned()),
-            foreground_cwd: Some(root.join("src")),
+            foreground_cwd: Some(root.join("other")),
             ..SessionContext::default()
-        };
-        let mut files = Files::new(&context);
+        });
         files.refresh();
-        assert_eq!(files.entries.len(), 2);
-        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-        for code in [KeyCode::Char('/'), KeyCode::Char('m'), KeyCode::Enter] {
-            files.handle_key(key(code));
+        files
+    }
+
+    fn visible(files: &Files) -> Vec<&str> {
+        files
+            .visible
+            .iter()
+            .map(|&index| files.tree.nodes[index].relative.to_str().unwrap())
+            .collect()
+    }
+
+    fn press(files: &mut Files, key: KeyCode) {
+        assert!(files.handle_key(KeyEvent::new(key, KeyModifiers::NONE)));
+    }
+
+    #[test]
+    fn sorts_directories_before_files_at_each_level() {
+        let temp = tempfile::tempdir().unwrap();
+        for path in [
+            "a.txt", "z.txt", "b/a.txt", "b/z/y", "b/z/b", "b/d/z", "c/t",
+        ] {
+            write(temp.path(), path, "");
         }
-        files.handle_key(key(KeyCode::Char('/')));
-        files.handle_key(key(KeyCode::Char('x')));
+        fs::create_dir(temp.path().join("empty")).unwrap();
+        let files = browse(temp.path());
+        assert_eq!(
+            visible(&files),
+            [
+                "b", "b/d", "b/d/z", "b/z", "b/z/b", "b/z/y", "b/a.txt", "c", "c/t", "empty",
+                "a.txt", "z.txt"
+            ]
+        );
+        assert_eq!(files.tree.file_count, 7);
+    }
+
+    #[test]
+    fn toggles_folders_and_moves_to_their_parent() {
+        let temp = tempfile::tempdir().unwrap();
+        write(temp.path(), "dir/nested/note.txt", "note");
+        write(temp.path(), "top.txt", "top");
+        let mut files = browse(temp.path());
+        press(&mut files, KeyCode::Enter);
+        assert_eq!(visible(&files), ["dir", "top.txt"]);
+        press(&mut files, KeyCode::Right);
+        assert_eq!(
+            visible(&files),
+            ["dir", "dir/nested", "dir/nested/note.txt", "top.txt"]
+        );
+        press(&mut files, KeyCode::Char('l'));
+        assert_eq!(files.selected_relative(), Some(Path::new("dir/nested")));
+        press(&mut files, KeyCode::Right);
+        assert_eq!(
+            files.selected_relative(),
+            Some(Path::new("dir/nested/note.txt"))
+        );
+        assert!(files.preview.is_some());
+        press(&mut files, KeyCode::Char('h'));
+        assert_eq!(files.selected_relative(), Some(Path::new("dir/nested")));
+        assert!(files.preview.is_none());
+        press(&mut files, KeyCode::Left);
+        assert_eq!(visible(&files), ["dir", "dir/nested", "top.txt"]);
+        press(&mut files, KeyCode::Left);
+        assert_eq!(files.selected_relative(), Some(Path::new("dir")));
+        press(&mut files, KeyCode::Down);
+        assert_eq!(files.selected_relative(), Some(Path::new("dir/nested")));
+        press(&mut files, KeyCode::Char(' '));
+        assert!(visible(&files).contains(&"dir/nested/note.txt"));
+    }
+
+    #[test]
+    fn searches_matching_branches_without_changing_expanded_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        for path in [
+            "src/deep/main.rs",
+            "src/deep/other.rs",
+            "src/test.rs",
+            "tests/main.rs",
+        ] {
+            write(temp.path(), path, "");
+        }
+        let mut files = browse(temp.path());
+        press(&mut files, KeyCode::Enter);
+        let expanded = files.expanded.clone();
+        assert_eq!(visible(&files), ["src", "tests", "tests/main.rs"]);
+        press(&mut files, KeyCode::Char('/'));
+        for ch in "maIN SRC".chars() {
+            press(&mut files, KeyCode::Char(ch));
+        }
+        assert_eq!(visible(&files), ["src", "src/deep", "src/deep/main.rs"]);
+        press(&mut files, KeyCode::Enter);
+        press(&mut files, KeyCode::Char('/'));
+        press(&mut files, KeyCode::Char('x'));
         assert!(files.visible.is_empty());
-        files.handle_key(key(KeyCode::Esc));
-        assert_eq!(files.query, "m");
-        assert_eq!(files.visible.len(), 2);
-        files.handle_key(key(KeyCode::Esc));
-        assert!(files.query.is_empty());
+        press(&mut files, KeyCode::Esc);
+        assert_eq!(visible(&files), ["src", "src/deep", "src/deep/main.rs"]);
+        press(&mut files, KeyCode::Esc);
+        assert_eq!(visible(&files), ["src", "tests", "tests/main.rs"]);
+        assert_eq!(files.expanded, expanded);
+    }
+
+    #[test]
+    fn opens_a_hidden_file_and_expands_its_ancestors_across_refresh() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        write(root, ".gitignore", ".hidden/\n");
+        write(root, "src/deep/.hidden/note.rs", "fn example() {}\n");
+        write(root, "README.md", "readme");
+        let mut files = browse(root);
+        assert!(!visible(&files).contains(&"src/deep/.hidden"));
+        press(&mut files, KeyCode::Enter);
+        press(&mut files, KeyCode::Char('/'));
+        for ch in "readme".chars() {
+            press(&mut files, KeyCode::Char(ch));
+        }
+        press(&mut files, KeyCode::Enter);
+        let location = FileLocation {
+            row: Some(1),
+            ..FileLocation::default()
+        };
+        files.open_file(root.join("src/deep/.hidden/note.rs"), location);
+        assert!(files.fullscreen && files.show_all && files.query.is_empty());
+        assert!(files.preview.is_some());
+        let expanded = files.expanded.clone();
+        for path in ["src", "src/deep", "src/deep/.hidden"] {
+            assert!(expanded.contains(Path::new(path)));
+        }
+        press(&mut files, KeyCode::Char('r'));
+        assert_eq!(files.preview_location, location);
+        assert_eq!(files.expanded, expanded);
+        press(&mut files, KeyCode::Esc);
+        assert_eq!(
+            files.selected_relative(),
+            Some(Path::new("src/deep/.hidden/note.rs"))
+        );
+        press(&mut files, KeyCode::Char('.'));
+        assert!(!visible(&files).contains(&"src/deep/.hidden"));
+        assert_eq!(files.selected_relative(), Some(Path::new("src/deep")));
+    }
+
+    #[test]
+    fn initially_expands_only_top_level_folders_for_large_projects() {
+        let temp = tempfile::tempdir().unwrap();
+        for i in 0..151 {
+            write(temp.path(), &format!("src/nested/file{i}.rs"), "");
+        }
+        let mut files = browse(temp.path());
+        assert_eq!(visible(&files), ["src", "src/nested"]);
+        press(&mut files, KeyCode::Right);
+        assert_eq!(files.selected_relative(), Some(Path::new("src/nested")));
+        press(&mut files, KeyCode::Enter);
+        assert_eq!(files.visible.len(), 153);
+    }
+
+    #[test]
+    fn directory_overview_replaces_an_image_preview() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("assets");
+        fs::create_dir(&folder).unwrap();
+        let image = folder.join("icon.png");
+        image::DynamicImage::new_rgba8(2, 2).save(&image).unwrap();
+        let mut files = browse(temp.path());
+        files.open_file(image, FileLocation::default());
+        press(&mut files, KeyCode::Esc);
+        let mut terminal = Terminal::new(TestBackend::new(100, 15)).unwrap();
+        terminal
+            .draw(|frame| {
+                assert!(files.draw(frame, frame.area()).is_some());
+            })
+            .unwrap();
+        press(&mut files, KeyCode::Left);
+        assert!(files.picture().is_none());
+        terminal
+            .draw(|frame| {
+                assert!(files.draw(frame, frame.area()).is_none());
+            })
+            .unwrap();
+        let rendered = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(rendered.contains("Directories 0 · Files 1"));
     }
 }

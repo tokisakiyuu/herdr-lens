@@ -14,8 +14,8 @@ use ratatui::{
 };
 use syntect::{
     easy::HighlightLines,
-    highlighting::{FontStyle, Theme, ThemeSet},
-    parsing::SyntaxSet,
+    highlighting::{FontStyle, Theme},
+    parsing::{SyntaxReference, SyntaxSet},
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -24,13 +24,45 @@ use crate::refs::FileLocation;
 
 use super::super::theme;
 
-static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 static THEME: LazyLock<Theme> = LazyLock::new(|| {
-    ThemeSet::load_defaults()
-        .themes
-        .remove("base16-ocean.dark")
-        .unwrap()
+    two_face::theme::extra()
+        .get(two_face::theme::EmbeddedThemeName::Dracula)
+        .clone()
 });
+
+fn syntax_for(path: &Path, source: &str) -> Option<&'static SyntaxReference> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    let alias = match name {
+        "Cargo.lock" => Some("toml"),
+        "Dockerfile" | "Containerfile" => Some("Dockerfile"),
+        "Makefile" | "GNUmakefile" => Some("Makefile"),
+        ".gitignore" => Some("Git Ignore"),
+        _ if name.starts_with("Dockerfile.") || name.starts_with("Containerfile.") => {
+            Some("Dockerfile")
+        }
+        // The fancy-regex bundle excludes the Babel JSX syntax. TSX also parses JSX.
+        _ if ext.eq_ignore_ascii_case("jsx") => Some("tsx"),
+        _ => None,
+    };
+    alias
+        .and_then(|alias| SYNTAXES.find_syntax_by_token(alias))
+        .or_else(|| SYNTAXES.find_syntax_by_extension(name))
+        .or_else(|| SYNTAXES.find_syntax_by_extension(ext))
+        .or_else(|| {
+            source
+                .lines()
+                .next()
+                .and_then(|line| SYNTAXES.find_syntax_by_first_line(line))
+        })
+}
 
 struct SyntaxSpan {
     range: Range<usize>,
@@ -72,24 +104,10 @@ impl TextPreview {
                 .map(|(index, _)| index + 1)
                 .filter(|&start| start < text.len()),
         );
-        let syntax = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| SYNTAXES.find_syntax_by_extension(name))
-            .or_else(|| {
-                path.extension()
-                    .and_then(|ext| ext.to_str())
-                    .and_then(|ext| SYNTAXES.find_syntax_by_extension(ext))
-            })
-            .or_else(|| {
-                text.lines()
-                    .next()
-                    .and_then(|line| SYNTAXES.find_syntax_by_first_line(line))
-            })
-            .map(|syntax| SyntaxCache {
-                parser: HighlightLines::new(syntax, &THEME),
-                lines: Vec::new(),
-            });
+        let syntax = syntax_for(path, &text).map(|syntax| SyntaxCache {
+            parser: HighlightLines::new(syntax, &THEME),
+            lines: Vec::new(),
+        });
         let last = starts.len() - 1;
         let target_rows = location.row.map(|row| {
             let end_row = location.end_row.unwrap_or(row).max(row);
@@ -354,6 +372,77 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::*;
+
+    #[test]
+    fn renders_distinct_token_colors_in_toml_typescript_tsx_jsx_and_rust() {
+        for (name, source) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"rimuru\"\ncount = 12 # comment",
+            ),
+            (
+                "app.ts",
+                "export const item: string = 'example'; // comment",
+            ),
+            (
+                "app.tsx",
+                "export const View = () => <span className=\"title\">Hello</span>;",
+            ),
+            (
+                "app.jsx",
+                "export const View = () => <span className=\"title\">Hello</span>;",
+            ),
+            (
+                "main.rs",
+                "pub fn example() -> &'static str { \"example\" } // comment",
+            ),
+        ] {
+            let mut preview = TextPreview::new(Path::new(name), source, FileLocation::default());
+            let mut terminal = Terminal::new(TestBackend::new(100, 8)).unwrap();
+            terminal
+                .draw(|frame| preview.draw(frame, frame.area()))
+                .unwrap();
+            let colors: std::collections::HashSet<_> = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .filter(|cell| {
+                    !cell.symbol().trim().is_empty() && matches!(cell.fg, Color::Rgb(..))
+                })
+                .map(|cell| cell.fg)
+                .collect();
+            assert!(colors.len() >= 3, "{name} rendered only {colors:?}");
+        }
+    }
+
+    #[test]
+    fn identifies_special_filenames_and_modern_language_extensions() {
+        for (path, token) in [
+            ("Cargo.toml", "toml"),
+            ("herdr-plugin.toml", "toml"),
+            ("Cargo.lock", "toml"),
+            ("Dockerfile", "Dockerfile"),
+            ("Containerfile.dev", "Dockerfile"),
+            ("Makefile", "Makefile"),
+            ("GNUmakefile", "Makefile"),
+            (".gitignore", "Git Ignore"),
+            ("config.zig", "Zig"),
+            ("view.swift", "Swift"),
+            ("app.kt", "Kotlin"),
+            ("view.vue", "Vue"),
+            ("view.svelte", "Svelte"),
+            ("schema.sql", "SQL"),
+        ] {
+            let syntax = syntax_for(Path::new(path), "")
+                .unwrap_or_else(|| panic!("{path} was not recognized"));
+            assert_eq!(
+                syntax.name,
+                SYNTAXES.find_syntax_by_token(token).unwrap().name,
+                "{path}"
+            );
+        }
+    }
 
     #[test]
     fn renders_truecolor_and_preserves_a_target_column() {
