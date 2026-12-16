@@ -137,8 +137,7 @@ pub(super) struct TextPreview {
     initial: bool,
     mouse_area: Rect,
     card_x: u16,
-    drag_start: Option<(usize, RangeInclusive<usize>)>,
-    dragging: bool,
+    drag: Option<(mouse::Drag, RangeInclusive<usize>)>,
     manual_scroll: bool,
 }
 
@@ -199,8 +198,7 @@ impl TextPreview {
             initial: true,
             mouse_area: Rect::default(),
             card_x: 0,
-            drag_start: None,
-            dragging: false,
+            drag: None,
             manual_scroll: false,
         }
     }
@@ -362,6 +360,7 @@ impl TextPreview {
     }
 
     pub(super) fn finish_visual(&mut self) {
+        self.drag = None;
         self.lock_visual();
     }
 
@@ -615,34 +614,58 @@ impl TextPreview {
         base: Option<&Path>,
     ) -> bool {
         if action == mouse::Action::Release {
-            let active = self.drag_start.take().is_some();
-            if self.dragging {
-                self.dragging = false;
+            let Some((drag, _)) = self.drag.take() else {
+                return false;
+            };
+            if drag.gesture == mouse::Gesture::VerticalSelect {
                 self.lock_visual();
             }
-            return active;
+            return true;
         }
         if self.mouse_area.is_empty() || self.editing_comment() {
             return false;
         }
-        let dragging = action == mouse::Action::Drag && self.drag_start.is_some();
+        let dragging = action == mouse::Action::Drag && self.drag.is_some();
         if !dragging && !self.mouse_area.contains(at) {
             return false;
+        }
+        let source = self.rendered().is_none();
+        if let mouse::Action::ScrollHorizontal(delta) = action {
+            if source {
+                self.horizontal = self.horizontal.saturating_add_signed(delta);
+            }
+            return source;
+        }
+        if dragging {
+            let (drag, anchor) = self.drag.as_mut().unwrap();
+            match drag.update(at, source) {
+                mouse::Gesture::HorizontalPan => {
+                    self.horizontal = drag.horizontal_at(at);
+                    return true;
+                }
+                mouse::Gesture::VerticalSelect => {
+                    self.visual = Some(anchor.clone());
+                    self.manual_scroll = false;
+                }
+                mouse::Gesture::Pending => return true,
+            }
         }
         let projection = self.projection();
         let y = at.y.clamp(self.mouse_area.y, self.mouse_area.bottom() - 1);
         let position = self.vertical + usize::from(y - self.mouse_area.y);
         match action {
             mouse::Action::Click => {
-                self.drag_start = None;
-                self.dragging = false;
+                self.drag = None;
                 self.manual_scroll = false;
                 self.card_focus = None;
                 if position < projection.len {
                     match projection.row_at(position) {
                         DisplayRow::Content(row) => {
                             self.move_display(row);
-                            self.drag_start = Some((row, self.source_rows(row)));
+                            self.drag = Some((
+                                mouse::Drag::new(at, self.horizontal),
+                                self.source_rows(row),
+                            ));
                         }
                         DisplayRow::Card(index) if at.x >= self.card_x => {
                             if let CardContent::Comment { selection, .. } =
@@ -657,14 +680,7 @@ impl TextPreview {
             }
             mouse::Action::Drag if dragging => {
                 let position = position.min(projection.len - 1);
-                let row = projection.content_near(position, false);
-                let (start, anchor) = self.drag_start.as_ref().unwrap();
-                if self.dragging || row != *start {
-                    self.visual = Some(anchor.clone());
-                    self.dragging = true;
-                    self.manual_scroll = false;
-                    self.move_display(row);
-                }
+                self.move_display(projection.content_near(position, false));
             }
             mouse::Action::Scroll(delta) => {
                 self.manual_scroll = true;
@@ -1051,6 +1067,63 @@ mod tests {
 
     fn ranges(preview: &TextPreview) -> Vec<(usize, usize)> {
         preview.selections().iter().map(Selection::range).collect()
+    }
+
+    #[test]
+    fn source_mouse_distinguishes_horizontal_pan_from_line_selection() {
+        use crossterm::event::{MouseButton::Left, MouseEventKind::*};
+
+        let path = Path::new("code.rs");
+        let mut preview = TextPreview::new(
+            path,
+            "abcdefghijklmnopqrstuvwxyz\nsecond line\nthird line",
+            FileLocation::default(),
+        );
+        let mut terminal = Terminal::new(TestBackend::new(20, 8)).unwrap();
+        terminal
+            .draw(|frame| preview.draw(frame, frame.area()))
+            .unwrap();
+
+        let mouse = |preview: &mut TextPreview, kind, column, row| {
+            let (action, at) = mouse::Action::from_event(crossterm::event::MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            })
+            .unwrap();
+            preview.mouse(action, at, path, None)
+        };
+        mouse(&mut preview, ScrollRight, 10, 0);
+        assert_eq!(preview.horizontal, 4);
+        mouse(&mut preview, ScrollLeft, 10, 0);
+        mouse(&mut preview, ScrollLeft, 10, 0);
+        assert_eq!(preview.horizontal, 0);
+        mouse(&mut preview, ScrollRight, 10, 0);
+
+        mouse(&mut preview, Down(Left), 10, 0);
+        mouse(&mut preview, Drag(Left), 9, 0);
+        assert_eq!(preview.horizontal, 4);
+        mouse(&mut preview, Drag(Left), 7, 0);
+        assert_eq!(preview.horizontal, 7);
+        mouse(&mut preview, Drag(Left), 11, 1);
+        assert_eq!(preview.horizontal, 3);
+        assert!(preview.visual.is_none() && preview.selections.is_empty());
+        mouse(&mut preview, Up(Left), 11, 1);
+        assert!(preview.drag.is_none());
+        assert!(!mouse(&mut preview, Drag(Left), 5, 0));
+        assert_eq!(preview.horizontal, 3);
+
+        mouse(&mut preview, Down(Left), 10, 0);
+        mouse(&mut preview, Drag(Left), 8, 2);
+        assert_eq!(preview.visual_rows(), Some(0..=2));
+        mouse(&mut preview, Drag(Left), 4, 0);
+        assert_eq!(preview.visual_rows(), Some(0..=0));
+        mouse(&mut preview, Drag(Left), 8, 2);
+        mouse(&mut preview, Up(Left), 8, 2);
+        assert!(preview.drag.is_none() && preview.visual.is_none());
+        assert_eq!(ranges(&preview), [(1, 3)]);
+        assert_eq!(preview.horizontal, 3);
     }
 
     #[test]

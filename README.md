@@ -32,6 +32,10 @@ Files and Git show one panel at a time. Tap a file or press `Enter` to open
 its preview, then press `Esc` to return to the list. `Space e` also returns
 to the Files tree, and `z` toggles the Git diff.
 
+In source previews and Git diffs, swipe sideways on one row or use a
+horizontal wheel gesture to pan across long lines. Drag across rows in
+Files to select them. Rendered Markdown wraps to the viewport width.
+
 In Refs, tap a reference to select it, then tap it again or tap its
 tooltip to open it. In Files, tap a directory to toggle it, tap a file to
 preview it, and tap the selected file to expand it. Click a preview row to

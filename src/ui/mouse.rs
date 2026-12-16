@@ -11,6 +11,7 @@ pub(super) enum Action {
     Drag,
     Release,
     Scroll(isize),
+    ScrollHorizontal(i16),
 }
 
 impl Action {
@@ -21,9 +22,50 @@ impl Action {
             MouseEventKind::Up(MouseButton::Left) => Self::Release,
             MouseEventKind::ScrollUp => Self::Scroll(-3),
             MouseEventKind::ScrollDown => Self::Scroll(3),
+            MouseEventKind::ScrollLeft => Self::ScrollHorizontal(-4),
+            MouseEventKind::ScrollRight => Self::ScrollHorizontal(4),
             _ => return None,
         };
         Some((action, Position::new(event.column, event.row)))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Gesture {
+    Pending,
+    HorizontalPan,
+    VerticalSelect,
+}
+
+pub(super) struct Drag {
+    start: Position,
+    horizontal: u16,
+    pub gesture: Gesture,
+}
+
+impl Drag {
+    pub fn new(start: Position, horizontal: u16) -> Self {
+        Self {
+            start,
+            horizontal,
+            gesture: Gesture::Pending,
+        }
+    }
+
+    pub fn update(&mut self, at: Position, allow_pan: bool) -> Gesture {
+        if self.gesture == Gesture::Pending {
+            if at.y != self.start.y {
+                self.gesture = Gesture::VerticalSelect;
+            } else if allow_pan && at.x.abs_diff(self.start.x) >= 2 {
+                self.gesture = Gesture::HorizontalPan;
+            }
+        }
+        self.gesture
+    }
+
+    pub fn horizontal_at(&self, at: Position) -> u16 {
+        let offset = i32::from(self.horizontal) + i32::from(self.start.x) - i32::from(at.x);
+        offset.clamp(0, i32::from(u16::MAX)) as u16
     }
 }
 

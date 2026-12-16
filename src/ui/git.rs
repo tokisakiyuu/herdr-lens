@@ -119,6 +119,7 @@ impl GitView {
 
     pub fn leave(&mut self) {
         self.fullscreen = false;
+        self.scroll.drag = None;
         self.notice = None;
     }
 
@@ -156,6 +157,21 @@ impl GitView {
     }
 
     pub fn mouse(&mut self, action: mouse::Action, at: Position) {
+        if action == mouse::Action::Release {
+            self.scroll.drag = None;
+            return;
+        }
+        if action == mouse::Action::Drag
+            && let Some(drag) = &mut self.scroll.drag
+        {
+            if drag.update(at, true) == mouse::Gesture::HorizontalPan {
+                self.scroll.left = drag.horizontal_at(at);
+            }
+            return;
+        }
+        if action == mouse::Action::Click {
+            self.scroll.drag = None;
+        }
         if let Some(row) = self.list_hit.row(at) {
             match action {
                 mouse::Action::Click => {
@@ -177,7 +193,17 @@ impl GitView {
             }
         } else if self.detail_area.contains(at) {
             match action {
-                mouse::Action::Click if self.detail.is_some() => self.fullscreen = true,
+                mouse::Action::Click if self.detail.is_some() => {
+                    self.fullscreen = true;
+                    if matches!(&self.detail, Some(Detail::Patch(_))) {
+                        self.scroll.drag = Some(mouse::Drag::new(at, self.scroll.left));
+                    }
+                }
+                mouse::Action::ScrollHorizontal(delta)
+                    if matches!(&self.detail, Some(Detail::Patch(_))) =>
+                {
+                    self.scroll.left = self.scroll.left.saturating_add_signed(delta);
+                }
                 mouse::Action::Scroll(delta) => {
                     if let Some(Detail::Patch(diff)) = &self.detail {
                         let max = diff.lines.len().saturating_sub(self.scroll.page.max(1));
@@ -207,13 +233,14 @@ impl GitView {
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
         self.notice = None;
         match key.code {
-            KeyCode::Esc if self.fullscreen => self.fullscreen = false,
+            KeyCode::Esc if self.fullscreen => self.leave(),
             KeyCode::Esc => return false,
             KeyCode::Char('r') if key.kind == KeyEventKind::Press => return false,
             KeyCode::Enter | KeyCode::Char('z')
                 if key.kind == KeyEventKind::Press && self.detail.is_some() =>
             {
                 self.fullscreen = !self.fullscreen;
+                self.scroll.drag = None;
             }
             KeyCode::Char('y') if key.kind == KeyEventKind::Press => {
                 if let Some(path) = self.full_path() {
@@ -428,6 +455,7 @@ struct DiffScroll {
     top: usize,
     left: u16,
     page: usize,
+    drag: Option<mouse::Drag>,
 }
 
 impl DiffScroll {
@@ -559,6 +587,59 @@ mod tests {
                     .collect::<String>()
                     .contains(text)
             })
+    }
+
+    #[test]
+    fn diff_mouse_scrolls_horizontally_and_releases_pan_outside_the_panel() {
+        use crossterm::event::{MouseButton::Left, MouseEventKind::*};
+
+        let directory = tempfile::tempdir().unwrap();
+        git(directory.path(), &["init", "-q"]);
+        fs::write(
+            directory.path().join("code.rs"),
+            "abcdefghijklmnopqrstuvwxyz\n",
+        )
+        .unwrap();
+        let mut view = GitView::new(&SessionContext {
+            git_root: Some(directory.path().into()),
+            ..SessionContext::default()
+        });
+        let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
+        terminal
+            .draw(|frame| {
+                view.draw(frame, frame.area());
+            })
+            .unwrap();
+
+        let mouse = |view: &mut GitView, kind, column, row| {
+            let (action, at) = mouse::Action::from_event(crossterm::event::MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            })
+            .unwrap();
+            view.mouse(action, at);
+        };
+        mouse(&mut view, ScrollRight, 75, 4);
+        assert_eq!(view.scroll.left, 4);
+        mouse(&mut view, ScrollLeft, 75, 4);
+        assert_eq!(view.scroll.left, 0);
+        mouse(&mut view, ScrollRight, 75, 4);
+        mouse(&mut view, Down(Left), 75, 4);
+        mouse(&mut view, Drag(Left), 72, 4);
+        assert_eq!(view.scroll.left, 7);
+        mouse(&mut view, Drag(Left), 77, 5);
+        assert_eq!(view.scroll.left, 2);
+        mouse(&mut view, Up(Left), 4, 11);
+        assert!(view.scroll.drag.is_none());
+        mouse(&mut view, Drag(Left), 68, 4);
+        assert_eq!(view.scroll.left, 2);
+
+        mouse(&mut view, Down(Left), 75, 4);
+        mouse(&mut view, Drag(Left), 75, 5);
+        mouse(&mut view, Drag(Left), 68, 4);
+        assert_eq!(view.scroll.left, 2);
     }
 
     #[test]
