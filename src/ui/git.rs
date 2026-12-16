@@ -13,6 +13,7 @@ use crate::{
     context::SessionContext,
     copy_target,
     git::{self, Change, Content, Diff, Group, LineKind, Stats},
+    refs::FileLocation,
 };
 
 use super::{
@@ -133,10 +134,12 @@ impl GitView {
             .zip(self.selected())
             .map(|(root, change)| match git::content(root, change) {
                 Ok(Content::Patch(diff)) => Detail::Patch(diff),
-                Ok(Content::Image) => match Preview::open(&root.join(&change.path), None, None) {
-                    Ok(preview) => Detail::Image(preview),
-                    Err(error) => Detail::Message(error.to_string()),
-                },
+                Ok(Content::Image) => {
+                    match Preview::open(&root.join(&change.path), FileLocation::default()) {
+                        Ok(preview) => Detail::Image(preview),
+                        Err(error) => Detail::Message(error.to_string()),
+                    }
+                }
                 Ok(Content::Message(message)) => Detail::Message(message.into()),
                 Err(error) => Detail::Message(error.to_string()),
             });
@@ -211,7 +214,13 @@ impl GitView {
             Some(Detail::Patch(diff)) => self.scroll.target_row(diff),
             _ => None,
         };
-        match Preview::open(&path, row, None) {
+        match Preview::open(
+            &path,
+            FileLocation {
+                row,
+                ..FileLocation::default()
+            },
+        ) {
             Ok(preview) => self.popup = Some(preview),
             Err(error) => self.notice = Some(format!("{error} · {}", path.display())),
         }

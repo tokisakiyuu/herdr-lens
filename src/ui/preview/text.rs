@@ -1,4 +1,8 @@
-use std::{ops::Range, path::Path, sync::LazyLock};
+use std::{
+    ops::{Range, RangeInclusive},
+    path::Path,
+    sync::LazyLock,
+};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
@@ -15,6 +19,8 @@ use syntect::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+
+use crate::refs::FileLocation;
 
 use super::super::theme;
 
@@ -40,8 +46,8 @@ pub(super) struct TextPreview {
     text: String,
     starts: Vec<usize>,
     syntax: Option<SyntaxCache>,
-    target_row: Option<usize>,
-    target_col: Option<usize>,
+    location: FileLocation,
+    target_rows: Option<RangeInclusive<usize>>,
     vertical: usize,
     horizontal: u16,
     page: usize,
@@ -49,7 +55,7 @@ pub(super) struct TextPreview {
 }
 
 impl TextPreview {
-    pub(super) fn new(path: &Path, source: &str, row: Option<usize>, col: Option<usize>) -> Self {
+    pub(super) fn new(path: &Path, source: &str, location: FileLocation) -> Self {
         let text: String = source
             .chars()
             .map(|ch| {
@@ -61,7 +67,11 @@ impl TextPreview {
             })
             .collect();
         let mut starts = vec![0];
-        starts.extend(text.match_indices('\n').map(|(index, _)| index + 1));
+        starts.extend(
+            text.match_indices('\n')
+                .map(|(index, _)| index + 1)
+                .filter(|&start| start < text.len()),
+        );
         let syntax = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -80,13 +90,17 @@ impl TextPreview {
                 parser: HighlightLines::new(syntax, &THEME),
                 lines: Vec::new(),
             });
-        let target_row = row.map(|row| row.saturating_sub(1).min(starts.len() - 1));
+        let last = starts.len() - 1;
+        let target_rows = location.row.map(|row| {
+            let end_row = location.end_row.unwrap_or(row).max(row);
+            row.saturating_sub(1).min(last)..=end_row.saturating_sub(1).min(last)
+        });
         Self {
             text,
             starts,
             syntax,
-            target_row,
-            target_col: col,
+            location,
+            target_rows,
             vertical: 0,
             horizontal: 0,
             page: 1,
@@ -94,8 +108,19 @@ impl TextPreview {
         }
     }
 
-    pub(super) fn line_count(&self) -> usize {
-        self.starts.len()
+    pub(super) fn location_suffix(&self) -> String {
+        let last = self.starts.len();
+        let mut location = self.location;
+        if location.end_row.is_some_and(|end| end > last) {
+            location.row = location.row.map(|row| row.min(last));
+            location.end_row = Some(last);
+            location.col = None;
+            format!("{location} (range clipped at EOF)")
+        } else if location.row.is_some_and(|row| row > last) {
+            format!("{location} (line past end of file)")
+        } else {
+            location.to_string()
+        }
     }
 
     fn raw_line(&self, index: usize) -> &str {
@@ -175,11 +200,17 @@ impl TextPreview {
         let number_width = (digits as u16 + 2).min(area.width / 2);
         let [numbers, code] =
             Layout::horizontal([Constraint::Length(number_width), Constraint::Min(0)]).areas(area);
+        let target_start = self.target_rows.as_ref().map(|rows| *rows.start());
         if self.initial {
             self.initial = false;
-            if let Some(row) = self.target_row {
-                self.vertical = row.saturating_sub(self.page / 2);
-                if let Some(col) = self.target_col {
+            if let Some(row) = target_start {
+                let context = if self.location.end_row.is_some() {
+                    3
+                } else {
+                    self.page / 2
+                };
+                self.vertical = row.saturating_sub(context);
+                if let Some(col) = self.location.col {
                     let width: usize = self
                         .raw_line(row)
                         .trim_end_matches(['\n', '\r'])
@@ -202,8 +233,15 @@ impl TextPreview {
         let mut labels = Vec::with_capacity(end - self.vertical);
         let mut lines = Vec::with_capacity(end - self.vertical);
         for index in self.vertical..end {
-            let selected = Some(index) == self.target_row;
+            let selected = self
+                .target_rows
+                .as_ref()
+                .is_some_and(|rows| rows.contains(&index));
             let row_style = if selected {
+                let y = area.y + (index - self.vertical) as u16;
+                frame
+                    .buffer_mut()
+                    .set_style(Rect::new(area.x, y, area.width, 1), theme::SELECTION);
                 theme::SELECTION
             } else {
                 Style::new()
@@ -219,13 +257,17 @@ impl TextPreview {
                 .as_ref()
                 .map(|cache| cache.lines[index].as_slice())
                 .unwrap_or_default();
-            let target = self.target_col.filter(|_| selected).map(|col| {
-                let (start, token) = text
-                    .grapheme_indices(true)
-                    .nth(col.saturating_sub(1))
-                    .unwrap_or((text.len(), ""));
-                start..start + token.len()
-            });
+            let target = self
+                .location
+                .col
+                .filter(|_| Some(index) == target_start)
+                .map(|col| {
+                    let (start, token) = text
+                        .grapheme_indices(true)
+                        .nth(col.saturating_sub(1))
+                        .unwrap_or((text.len(), ""));
+                    start..start + token.len()
+                });
             lines.push(render_line(text, styles, target, row_style));
         }
         frame.render_widget(Paragraph::new(labels), numbers);
@@ -318,8 +360,11 @@ mod tests {
         let mut preview = TextPreview::new(
             Path::new("main.rs"),
             "fn hello() {\n\t界abc\n}\n",
-            Some(2),
-            Some(4),
+            FileLocation {
+                row: Some(2),
+                col: Some(4),
+                ..FileLocation::default()
+            },
         );
         let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
         terminal
@@ -338,9 +383,82 @@ mod tests {
     }
 
     #[test]
+    fn highlights_every_row_in_the_range_across_the_full_preview_width() {
+        let source = "fn line() {}\n".repeat(45);
+        let mut preview = TextPreview::new(
+            Path::new("main.rs"),
+            &source,
+            FileLocation {
+                row: Some(37),
+                end_row: Some(40),
+                col: None,
+            },
+        );
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        terminal
+            .draw(|frame| preview.draw(frame, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(preview.location_suffix(), ":37-40");
+        assert_eq!(buffer[(0, 0)].symbol(), "3");
+        assert_eq!(buffer[(1, 0)].symbol(), "4");
+        for row in 0..10 {
+            if (3..=6).contains(&row) {
+                assert_eq!(buffer[(0, row)].fg, theme::AMBER);
+                for col in 0..60 {
+                    assert_eq!(buffer[(col, row)].bg, theme::SELECTED, "cell {col},{row}");
+                }
+            } else {
+                assert_eq!(buffer[(0, row)].fg, theme::MUTED);
+                assert_eq!(buffer[(59, row)].bg, Color::Reset);
+            }
+        }
+    }
+
+    #[test]
+    fn clips_ranges_to_the_last_actual_line_and_reports_eof() {
+        let mut preview = TextPreview::new(
+            Path::new("main.rs"),
+            "first\nsecond\n\nfourth\n",
+            FileLocation {
+                row: Some(2),
+                end_row: Some(99),
+                col: None,
+            },
+        );
+        let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+        terminal
+            .draw(|frame| preview.draw(frame, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(preview.location_suffix(), ":2-4 (range clipped at EOF)");
+        for row in 0..8 {
+            let background = if (1..=3).contains(&row) {
+                theme::SELECTED
+            } else {
+                Color::Reset
+            };
+            assert_eq!(buffer[(39, row)].bg, background);
+        }
+        assert_eq!(buffer[(0, 4)].symbol(), " ");
+
+        let beyond = TextPreview::new(
+            Path::new("main.rs"),
+            "first\nsecond\n",
+            FileLocation {
+                row: Some(10),
+                end_row: Some(20),
+                col: None,
+            },
+        );
+        assert_eq!(beyond.location_suffix(), ":2 (range clipped at EOF)");
+        assert_eq!(beyond.target_rows, Some(1..=1));
+    }
+
+    #[test]
     fn recognizes_shebang_and_only_highlights_through_the_viewport_once() {
         let source = format!("#!/bin/bash\n{}", "echo hi\n".repeat(1_000));
-        let mut preview = TextPreview::new(Path::new("script"), &source, None, None);
+        let mut preview = TextPreview::new(Path::new("script"), &source, FileLocation::default());
         let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
         terminal
             .draw(|frame| preview.draw(frame, frame.area()))

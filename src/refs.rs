@@ -6,7 +6,7 @@ use std::{
     sync::LazyLock,
 };
 
-use regex::Regex;
+use regex::{Captures, Regex};
 
 use crate::{context::SessionContext, snapshot::Snapshot};
 
@@ -17,13 +17,33 @@ pub enum Kind {
     File,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
+pub struct FileLocation {
+    pub row: Option<usize>,
+    pub end_row: Option<usize>,
+    pub col: Option<usize>,
+}
+
+impl Display for FileLocation {
+    fn fmt(&self, format: &mut Formatter<'_>) -> fmt::Result {
+        if let Some(row) = self.row {
+            write!(format, ":{row}")?;
+            if let Some(end_row) = self.end_row.filter(|&end| end > row) {
+                write!(format, "-{end_row}")?;
+            } else if let Some(col) = self.col {
+                write!(format, ":{col}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Target {
     Url(String),
     File {
         path: PathBuf,
-        row: Option<usize>,
-        col: Option<usize>,
+        location: FileLocation,
     },
 }
 
@@ -31,18 +51,16 @@ impl Target {
     pub fn kind(&self) -> Kind {
         match self {
             Self::Url(_) => Kind::Url,
-            Self::File { row: Some(_), .. } => Kind::Location,
+            Self::File { location, .. } if location.row.is_some() => Kind::Location,
             Self::File { .. } => Kind::File,
         }
     }
-}
 
-impl Target {
     pub fn label(&self, base: &Path) -> String {
-        if let Self::File { path, row, col } = self
+        if let Self::File { path, location } = self
             && let Ok(relative) = path.strip_prefix(base)
         {
-            return format_file(relative, *row, *col);
+            return format!("{}{location}", relative.display());
         }
         self.to_string()
     }
@@ -52,20 +70,9 @@ impl Display for Target {
     fn fmt(&self, format: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Url(url) => format.write_str(url),
-            Self::File { path, row, col } => format.write_str(&format_file(path, *row, *col)),
+            Self::File { path, location } => write!(format, "{}{location}", path.display()),
         }
     }
-}
-
-fn format_file(path: &Path, row: Option<usize>, col: Option<usize>) -> String {
-    let mut label = path.display().to_string();
-    if let Some(row) = row {
-        label.push_str(&format!(":{row}"));
-    }
-    if let Some(col) = col {
-        label.push_str(&format!(":{col}"));
-    }
-    label
 }
 
 #[derive(Debug)]
@@ -78,24 +85,30 @@ pub struct Reference {
 static URL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)\b(?:https?|file)://[^\s<>"'`“”‘’]+"#).unwrap());
 
-static FILE_URL_COLON: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r":([0-9]+)(?::([0-9]+))?\z").unwrap());
-static FILE_URL_FRAGMENT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\AL([0-9]+)(?:-L[0-9]+)?\z").unwrap());
+const COLON_LOCATOR: &str =
+    r":(?P<row>[0-9]+)(?::(?P<col>[0-9]+))?(?:-L?(?P<end_row>[0-9]+)(?::[0-9]+)?)?";
+const HASH_LOCATOR: &str = r"L(?P<hash_row>[0-9]+)(?:-L?(?P<hash_end_row>[0-9]+))?";
+const PAREN_LOCATOR: &str = r"\((?P<paren_row>[0-9]+),(?P<paren_col>[0-9]+)\)";
 
-const LOCATOR: &str = concat!(
-    r"(?::(?P<row>[0-9]+)(?::(?P<col>[0-9]+))?",
-    r"|\((?P<paren_row>[0-9]+),(?P<paren_col>[0-9]+)\)",
-    r"|#L(?P<hash_row>[0-9]+))",
-);
+static FILE_URL_COLON: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"{COLON_LOCATOR}\z")).unwrap());
+static FILE_URL_FRAGMENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"\A{HASH_LOCATOR}\z")).unwrap());
 
 static FILE: LazyLock<Regex> = LazyLock::new(|| {
     let path =
         r#"(?:"(?P<double>[^"\t]+)"|'(?P<single>[^'\t]+)'|(?P<bare>[\p{L}\p{M}\p{N}_~./+@-]+))"#;
-    Regex::new(&format!("{path}(?:{LOCATOR})?")).unwrap()
+    Regex::new(&format!(
+        "{path}(?:{COLON_LOCATOR}|{PAREN_LOCATOR}|#{HASH_LOCATOR})?"
+    ))
+    .unwrap()
 });
-static QUOTED_LOCATOR: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"{LOCATOR}\z")).unwrap());
+static QUOTED_LOCATOR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?:{COLON_LOCATOR}|{PAREN_LOCATOR}|#{HASH_LOCATOR})\z"
+    ))
+    .unwrap()
+});
 
 pub fn extract(snapshot: &Snapshot, context: &SessionContext) -> Vec<Reference> {
     let home = env::var_os("HOME").map(PathBuf::from);
@@ -199,26 +212,10 @@ fn extract_with_home(
                     raw = &raw[..locator.get(0).unwrap().start()];
                 }
             }
-            let locator = embedded.as_ref().unwrap_or(&candidate);
-            let position = |names: &[&str]| {
-                names
-                    .iter()
-                    .find_map(|name| locator.name(name))
-                    .map(|value| {
-                        value
-                            .as_str()
-                            .parse::<usize>()
-                            .ok()
-                            .filter(|&value| value > 0)
-                    })
+            let Some(location) = parse_location(embedded.as_ref().unwrap_or(&candidate)) else {
+                continue;
             };
-            let (row, col) = match (
-                position(&["row", "paren_row", "hash_row"]),
-                position(&["col", "paren_col"]),
-            ) {
-                (Some(None), _) | (_, Some(None)) => continue,
-                (row, col) => (row.flatten(), col.flatten()),
-            };
+            let row = location.row;
             if !quoted && row.is_none() {
                 raw = raw.trim_end_matches('.');
             }
@@ -242,7 +239,7 @@ fn extract_with_home(
                 references.push(Reference {
                     y,
                     columns: span,
-                    target: Target::File { path, row, col },
+                    target: Target::File { path, location },
                 });
             }
         }
@@ -272,24 +269,38 @@ fn file_url_target(url: &str) -> Option<Target> {
     let (uri_path, fragment) = path.split_once('#').unwrap_or((path, ""));
     let uri_path = uri_path.split('?').next()?;
     // Split location suffixes before decoding so encoded delimiters remain in filenames.
-    let (uri_path, row, col) = if let Some(location) = FILE_URL_FRAGMENT.captures(fragment) {
-        (uri_path, Some(line_number(&location[1])?), None)
-    } else if let Some(location) = FILE_URL_COLON.captures(uri_path) {
-        let col = match location.get(2) {
-            Some(col) => Some(line_number(col.as_str())?),
-            None => None,
-        };
+    let (uri_path, location) = if let Some(fragment) = FILE_URL_FRAGMENT.captures(fragment) {
+        (uri_path, parse_location(&fragment)?)
+    } else if let Some(suffix) = FILE_URL_COLON.captures(uri_path) {
         (
-            &uri_path[..location.get(0)?.start()],
-            Some(line_number(&location[1])?),
-            col,
+            &uri_path[..suffix.get(0)?.start()],
+            parse_location(&suffix)?,
         )
     } else {
-        (uri_path, None, None)
+        (uri_path, FileLocation::default())
     };
     let path = PathBuf::from(percent_decode(uri_path)?);
     path.is_absolute()
-        .then_some(Target::File { path, row, col })
+        .then_some(Target::File { path, location })
+}
+
+fn parse_location(captures: &Captures<'_>) -> Option<FileLocation> {
+    let value = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|name| captures.name(name))
+            .map(|m| m.as_str())
+    };
+    let number = |names: &[&str]| match value(names) {
+        Some(value) => line_number(value).map(Some),
+        None => Some(None),
+    };
+    let row = number(&["row", "paren_row", "hash_row"])?;
+    let col = number(&["col", "paren_col"])?;
+    let end_row = value(&["end_row", "hash_end_row"])
+        .and_then(line_number)
+        .filter(|&end| row.is_some_and(|start| end > start));
+    Some(FileLocation { row, end_row, col })
 }
 
 fn line_number(value: &str) -> Option<usize> {
@@ -442,7 +453,7 @@ mod tests {
                 "/Users/foo/bar.rs",
                 "/Users/foo/bar.rs",
                 "/path/to/my file.rs:10",
-                "/path/to/file.rs:10",
+                "/path/to/file.rs:10-20",
                 "/path/to/file.rs:10:5",
                 "/中文.rs:12",
                 "/a#L8:9+%.rs",
@@ -455,8 +466,11 @@ mod tests {
             refs[4].target,
             Target::File {
                 path: "/path/to/file.rs".into(),
-                row: Some(10),
-                col: Some(5),
+                location: FileLocation {
+                    row: Some(10),
+                    col: Some(5),
+                    ..FileLocation::default()
+                },
             }
         );
     }
@@ -474,8 +488,11 @@ mod tests {
             refs[0].target,
             Target::File {
                 path: "/tmp/my file.rs".into(),
-                row: Some(10),
-                col: None,
+                location: FileLocation {
+                    row: Some(10),
+                    end_row: Some(20),
+                    col: None
+                },
             }
         );
         assert!(
@@ -483,6 +500,76 @@ mod tests {
                 .iter()
                 .all(|reference| reference.target.kind() == Kind::Url)
         );
+    }
+
+    #[test]
+    fn extracts_and_formats_ranges_from_paths_and_file_links() {
+        let forms = [
+            "path/to/file.rs:37-40",
+            "path/to/file.rs:37-L40",
+            "path/to/file.rs#L37-L40",
+            "path/to/file.rs#L37-40",
+            "path/to/file.rs:37:5-40:10",
+            "file:///abs/path/to/file.rs#L37-L40",
+            "file:///abs/path/to/file.rs#L37-40",
+            "file:///abs/path/to/file.rs:37-40",
+            "file:///abs/path/to/file.rs:37-L40",
+        ];
+        for (index, form) in forms.into_iter().enumerate() {
+            let references = scan(form, &SessionContext::default(), None);
+            assert_eq!(references.len(), 1, "{form}");
+            let reference = &references[0];
+            assert_eq!(reference.columns, 0..form.len() as u16);
+            let path = if form.starts_with("file:") {
+                "/abs/path/to/file.rs"
+            } else {
+                "path/to/file.rs"
+            };
+            assert_eq!(
+                reference.target,
+                Target::File {
+                    path: path.into(),
+                    location: FileLocation {
+                        row: Some(37),
+                        end_row: Some(40),
+                        col: (index == 4).then_some(5)
+                    },
+                }
+            );
+            assert_eq!(reference.target.to_string(), format!("{path}:37-40"));
+        }
+
+        let refs = scan(
+            "\x1b]8;;file:///abs/path/to/my%20file.rs#L37-L40\x07open\x1b]8;;\x07",
+            &SessionContext::default(),
+            None,
+        );
+        assert_eq!(
+            refs[0].target.label(Path::new("/abs")),
+            "path/to/my file.rs:37-40"
+        );
+    }
+
+    #[test]
+    fn normalizes_reversed_equal_and_zero_ranges_to_a_single_line() {
+        for (form, expected) in [
+            ("file.rs:37-37", "file.rs:37"),
+            ("file.rs#L37-L20", "file.rs:37"),
+            ("file.rs:37:5-20:10", "file.rs:37:5"),
+            ("file:///abs/file.rs:37-0", "/abs/file.rs:37"),
+        ] {
+            let refs = scan(form, &SessionContext::default(), None);
+            assert_eq!(refs.len(), 1, "{form}");
+            assert!(matches!(
+                refs[0].target,
+                Target::File {
+                    location: FileLocation { end_row: None, .. },
+                    ..
+                }
+            ));
+            assert_eq!(refs[0].target.to_string(), expected);
+            assert_eq!(refs[0].columns, 0..form.len() as u16);
+        }
     }
 
     #[test]

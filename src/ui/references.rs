@@ -20,7 +20,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
     PaneCapture, Result, copy_target,
-    refs::{self, Kind, Reference, Target},
+    refs::{self, FileLocation, Kind, Reference, Target},
     snapshot::Snapshot,
 };
 
@@ -31,8 +31,7 @@ pub(super) enum Action {
     Notice(String),
     OpenFile {
         path: PathBuf,
-        row: Option<usize>,
-        col: Option<usize>,
+        location: FileLocation,
     },
 }
 
@@ -144,7 +143,7 @@ impl References {
                     Target::Url(url) => {
                         Action::Notice(activate_url(&url, self.browser_access, open_url))
                     }
-                    Target::File { path, row, col } => Action::OpenFile { path, row, col },
+                    Target::File { path, location } => Action::OpenFile { path, location },
                 };
             }
             _ => self.move_cursor(key.code, size),
@@ -469,16 +468,12 @@ enum BrowserAccess {
 }
 
 fn browser_access(macos: bool, get_env: impl Fn(&str) -> Option<OsString>) -> BrowserAccess {
-    if let Some(value) = get_env("RIMURU_TUI_OPEN_URL") {
-        if ["off", "disable", "none"]
+    if let Some(value) = get_env("RIMURU_TUI_OPEN_URL")
+        && ["off", "disable", "none"]
             .iter()
             .any(|flag| value.eq_ignore_ascii_case(flag))
-        {
-            return BrowserAccess::Disabled;
-        }
-        if value.eq_ignore_ascii_case("open") {
-            return BrowserAccess::Allowed;
-        }
+    {
+        return BrowserAccess::Disabled;
     }
     let nonempty = |key| get_env(key).is_some_and(|value| !value.is_empty());
     if ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
@@ -556,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_browser_setting_overrides_automatic_detection() {
+    fn explicit_setting_can_disable_but_cannot_force_browser_opening() {
         for mode in ["off", "DiSaBlE", "NONE"] {
             assert_eq!(
                 access_with(true, &[("RIMURU_TUI_OPEN_URL", mode)]),
@@ -571,7 +566,11 @@ mod tests {
                     ("SSH_CONNECTION", "present")
                 ]
             ),
-            BrowserAccess::Allowed
+            BrowserAccess::Ssh
+        );
+        assert_eq!(
+            access_with(false, &[("RIMURU_TUI_OPEN_URL", "open")]),
+            BrowserAccess::Headless
         );
         assert_eq!(
             access_with(
@@ -736,8 +735,11 @@ mod tests {
             (
                 Target::File {
                     path: "/file.rs".into(),
-                    row: Some(4),
-                    col: Some(2),
+                    location: FileLocation {
+                        row: Some(4),
+                        col: Some(2),
+                        ..FileLocation::default()
+                    },
                 },
                 theme::AMBER,
                 "/",
@@ -745,8 +747,7 @@ mod tests {
             (
                 Target::File {
                     path: "/file.rs".into(),
-                    row: None,
-                    col: None,
+                    location: FileLocation::default(),
                 },
                 theme::GREEN,
                 "/",

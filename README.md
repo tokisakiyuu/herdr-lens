@@ -28,9 +28,8 @@ Refs disables opening HTTP(S) URLs when any of `SSH_CONNECTION`,
 `SSH_CLIENT`, or `SSH_TTY` is nonempty in the overlay environment. On Linux,
 it also disables opening when both `DISPLAY` and `WAYLAND_DISPLAY` are empty
 or unset. Press `y` to copy a link via OSC 52. Set
-`RIMURU_TUI_OPEN_URL=off` to disable browser opening explicitly, or
-`RIMURU_TUI_OPEN_URL=open` to allow it on the plugin host even over SSH.
-The values `disable` and `none` also disable opening.
+`RIMURU_TUI_OPEN_URL=off` to disable browser opening explicitly.
+The values `disable` and `none` have the same effect.
 
 ## Git changes
 

@@ -18,6 +18,7 @@ use ratatui::{
 use crate::{
     Result,
     file::{MAX_TEXT_BYTES, as_text, image_format},
+    refs::FileLocation,
 };
 
 use self::text::TextPreview;
@@ -38,7 +39,7 @@ enum Content {
 }
 
 impl Preview {
-    pub fn open(path: &Path, row: Option<usize>, col: Option<usize>) -> Result<Self> {
+    pub fn open(path: &Path, location: FileLocation) -> Result<Self> {
         const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
         if !path.is_absolute() {
             return Err("Could not resolve this path from the source pane".into());
@@ -75,16 +76,8 @@ impl Preview {
         } else {
             let message = "Binary files cannot be displayed in the text preview";
             let source = as_text(&bytes).ok_or(message)?;
-            let text = TextPreview::new(path, source, row, col);
-            if let Some(row) = row {
-                title.push_str(&format!(":{row}"));
-                if let Some(col) = col {
-                    title.push_str(&format!(":{col}"));
-                }
-                if row > text.line_count() {
-                    title.push_str(" (line past end of file)");
-                }
-            }
+            let text = TextPreview::new(path, source, location);
+            title.push_str(&text.location_suffix());
             Content::Text(Box::new(text))
         };
         Ok(Self { title, content })
@@ -154,14 +147,18 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let binary = directory.path().join("binary");
         fs::write(&binary, [0, 255, 1]).unwrap();
-        let error = Preview::open(&binary, None, None).err().unwrap();
+        let error = Preview::open(&binary, FileLocation::default())
+            .err()
+            .unwrap();
         assert!(error.to_string().contains("Binary files"));
         let large = directory.path().join("large.txt");
         File::create(&large)
             .unwrap()
             .set_len(4 * 1024 * 1024 + 1)
             .unwrap();
-        let error = Preview::open(&large, None, None).err().unwrap();
+        let error = Preview::open(&large, FileLocation::default())
+            .err()
+            .unwrap();
         assert!(error.to_string().contains("4 MiB"));
     }
 }

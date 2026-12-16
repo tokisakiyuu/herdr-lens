@@ -12,7 +12,7 @@ use ratatui::{
     widgets::{List, ListState, Paragraph},
 };
 
-use crate::{context::SessionContext, copy_target};
+use crate::{context::SessionContext, copy_target, refs::FileLocation};
 
 use super::{
     display_text,
@@ -91,7 +91,7 @@ pub(super) struct Files {
     scan_errors: usize,
     fullscreen: bool,
     preview_path: Option<PathBuf>,
-    preview_location: (Option<usize>, Option<usize>),
+    preview_location: FileLocation,
     preview: Option<Preview>,
     preview_error: Option<String>,
     notice: Option<String>,
@@ -110,7 +110,7 @@ impl Files {
             scan_errors: 0,
             fullscreen: false,
             preview_path: None,
-            preview_location: (None, None),
+            preview_location: FileLocation::default(),
             preview: None,
             preview_error: None,
             notice: None,
@@ -134,12 +134,12 @@ impl Files {
         } else {
             self.selected_path()
         };
-        let (row, col) = if self.fullscreen {
+        let location = if self.fullscreen {
             self.preview_location
         } else {
-            (None, None)
+            FileLocation::default()
         };
-        self.load_preview(path, row, col);
+        self.load_preview(path, location);
     }
 
     fn scan(&mut self) {
@@ -150,7 +150,7 @@ impl Files {
             .unwrap_or_default();
     }
 
-    pub fn open_file(&mut self, mut path: PathBuf, row: Option<usize>, col: Option<usize>) {
+    pub fn open_file(&mut self, mut path: PathBuf, location: FileLocation) {
         self.search_before_edit = None;
         self.notice = None;
         if let Some(relative) = self.relative_path(&path).filter(|_| path.is_file()) {
@@ -177,7 +177,7 @@ impl Files {
             }
         }
         self.fullscreen = true;
-        self.load_preview(Some(path), row, col);
+        self.load_preview(Some(path), location);
     }
 
     fn relative_path(&self, path: &Path) -> Option<PathBuf> {
@@ -229,18 +229,18 @@ impl Files {
     fn update_preview(&mut self) {
         let path = self.selected_path();
         if self.preview_path != path {
-            self.load_preview(path, None, None);
+            self.load_preview(path, FileLocation::default());
         }
     }
 
-    fn load_preview(&mut self, path: Option<PathBuf>, row: Option<usize>, col: Option<usize>) {
+    fn load_preview(&mut self, path: Option<PathBuf>, location: FileLocation) {
         self.preview = None;
         self.preview_error = None;
         if let Some(path) = &path {
             if path.is_dir() {
                 self.preview_error = Some(format!("Directory: {}", path.display()));
             } else {
-                match Preview::open(path, row, col) {
+                match Preview::open(path, location) {
                     Ok(preview) => self.preview = Some(preview),
                     Err(error) => {
                         self.preview_error = Some(format!("{error} · {}", path.display()))
@@ -249,7 +249,7 @@ impl Files {
             }
         }
         self.preview_path = path;
-        self.preview_location = (row, col);
+        self.preview_location = location;
     }
 
     fn step(&mut self, forward: bool) {

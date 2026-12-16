@@ -18,7 +18,7 @@ use ratatui::{
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
 
-use crate::{Overlay, PaneCapture};
+use crate::{Overlay, PaneCapture, refs::FileLocation};
 
 use self::{
     files::Files,
@@ -155,7 +155,7 @@ impl App {
                 {
                     Action::None => {}
                     Action::Notice(message) => self.status = Some(message),
-                    Action::OpenFile { path, row, col } => self.open_file(path, row, col),
+                    Action::OpenFile { path, location } => self.open_file(path, location),
                 }
             }
             _ => {}
@@ -163,9 +163,9 @@ impl App {
         true
     }
 
-    fn open_file(&mut self, path: PathBuf, row: Option<usize>, col: Option<usize>) {
+    fn open_file(&mut self, path: PathBuf, location: FileLocation) {
         self.switch_tab(Tab::Files);
-        self.files.as_mut().unwrap().open_file(path, row, col);
+        self.files.as_mut().unwrap().open_file(path, location);
     }
 
     fn switch_tab(&mut self, tab: Tab) {
@@ -465,6 +465,25 @@ mod tests {
         assert!(listing.contains("▎ .my file.rs"), "{listing}");
         assert!(listing.contains("all files"));
         assert!(!listing.contains("No matching files"));
+    }
+
+    #[test]
+    fn carries_an_osc8_range_into_files_and_preserves_it_on_refresh() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("range.rs");
+        fs::write(&path, "fn line() {}\n".repeat(42)).unwrap();
+        let uri = format!(
+            "\x1b]8;;file://{}#L37-L40\x07range\x1b]8;;\x07",
+            path.display()
+        );
+        let mut app = refs_app(&uri, root.path());
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.tab, Tab::Files);
+        assert!(screen(&mut app).contains("range.rs:37-40"));
+
+        fs::write(&path, "fn line() {}\n".repeat(39)).unwrap();
+        press(&mut app, KeyCode::Char('r'));
+        assert!(screen(&mut app).contains("range.rs:37-39 (range clipped at EOF)"));
     }
 
     #[test]
