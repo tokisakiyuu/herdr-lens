@@ -1,9 +1,10 @@
 use crossterm::event::KeyCode;
 use ratatui::{
     Frame,
+    layout::{Constraint, Layout},
     style::Style,
     text::{Line, Span},
-    widgets::{Block, BorderType, Padding, Paragraph},
+    widgets::Paragraph,
 };
 
 use super::theme;
@@ -97,20 +98,18 @@ impl Help {
         }
 
         let title = Line::from(vec![
-            Span::styled(" Keyboard shortcuts", heading),
+            Span::styled("Keyboard shortcuts", heading),
             Span::raw("  ·  ↑↓ scroll  ·  ?/Esc close  ·  q quit "),
         ]);
         let width = lines.iter().map(Line::width).max().unwrap_or_default() + 4;
         let width = width.max(title.width() + 2) as u16;
-        let area = theme::centered(frame.area(), width, lines.len() as u16 + 2);
-        let border = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(theme::BLUE))
-            .title(title)
-            .padding(Padding::horizontal(1));
-        let inner = border.inner(area);
+        let area = theme::centered(frame.area(), width, lines.len() as u16 + 3);
         theme::paint(frame, area, theme::MODAL);
-        frame.render_widget(border, area);
+        let [header, body] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+        theme::paint(frame, header, theme::BAR);
+        frame.render_widget(title, theme::inset(header, 1, 0));
+        let inner = theme::inset(body, 1, 1);
         self.max_offset = (lines.len() as u16).saturating_sub(inner.height);
         self.offset = self.offset.min(self.max_offset);
         frame.render_widget(Paragraph::new(lines).scroll((self.offset, 0)), inner);
@@ -135,18 +134,21 @@ mod tests {
             .unwrap();
 
         let buffer = terminal.backend().buffer();
-        let x = (0..72).find(|&x| buffer[(x, 0)].symbol() == "╭").unwrap();
-        assert_eq!(buffer[(x, 0)].fg, theme::BLUE);
-        assert_eq!(buffer[(x, 7)].symbol(), "╰");
-        assert_eq!(buffer[(x + 1, 1)].symbol(), " ");
-        assert_eq!(buffer[(x + 1, 1)].bg, theme::MODAL);
-        assert_eq!(buffer[(x + 2, 1)].symbol(), "G");
+        let x = (0..72)
+            .find(|&x| buffer[(x, 1)].bg == theme::MODAL)
+            .unwrap();
+        assert_eq!(buffer[(x, 0)].bg, theme::BAR);
+        assert_eq!(buffer[(x + 1, 0)].symbol(), "K");
+        assert_eq!(buffer[(x, 2)].symbol(), " ");
+        assert_eq!(buffer[(x + 1, 2)].symbol(), "G");
+        assert_eq!(buffer[(x, 7)].symbol(), " ");
+        assert_eq!(buffer[(x, 7)].bg, theme::MODAL);
         assert_eq!(buffer[(0, 1)].bg, theme::PANEL);
 
         help.scroll(KeyCode::Down);
         terminal.draw(|frame| help.draw(frame)).unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(x + 2, 1)].symbol(), "1");
-        assert_eq!(buffer[(x, 1)].symbol(), "│");
+        assert_eq!(buffer[(x + 1, 2)].symbol(), "1");
+        assert_eq!(buffer[(x, 2)].symbol(), " ");
     }
 }
