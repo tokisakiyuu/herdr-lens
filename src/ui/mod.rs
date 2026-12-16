@@ -330,7 +330,10 @@ impl App {
                 .as_ref()
                 .and_then(Files::expanded_preview_is_text)
             {
-                Some(text) => leader::Context::FilesPreview { text },
+                Some(text) => leader::Context::FilesPreview {
+                    text,
+                    markdown: self.files.as_ref().is_some_and(Files::preview_is_markdown),
+                },
                 None => leader::Context::FilesTree,
             },
         }
@@ -1336,6 +1339,101 @@ mod tests {
         assert!(!app.files.as_ref().unwrap().editing_search());
         save_comment(&mut app, "q is text");
         assert!(screen(&mut app).contains("q is text"));
+    }
+
+    #[test]
+    fn markdown_preview_shares_reviews_and_uses_source_rows_for_comments_and_send() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("README.md"),
+            "# Title\n\n- First item\n- Second item\n\nAfter selection\n",
+        )
+        .unwrap();
+        let mut app = refs_app("", root.path());
+        app.overlay.capture.context.pane_id = "w3:p7".into();
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Enter);
+        let rendered = screen(&mut app);
+        assert!(rendered.contains("• First item") && !rendered.contains("# Title"));
+        assert!(
+            rendered
+                .lines()
+                .last()
+                .unwrap()
+                .contains("MD  README.md · Ln 1/6")
+        );
+
+        for ch in ['j', 'j', 'v', 'j', 'v'] {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        press(&mut app, KeyCode::Char('c'));
+        let editing = screen(&mut app);
+        let rows: Vec<_> = editing.lines().collect();
+        let last_item = rows
+            .iter()
+            .position(|line| line.contains("• Second item"))
+            .unwrap();
+        assert!(rows[last_item + 1].contains("Comment · [README.md:3-4]"));
+        assert!(
+            rows.iter()
+                .position(|line| line.contains("After selection"))
+                .unwrap()
+                > last_item + 4
+        );
+        for ch in "Check these items".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        press(&mut app, KeyCode::Enter);
+        let saved = screen(&mut app);
+        assert!(saved.find("• Second item").unwrap() < saved.find("Check these items").unwrap());
+        assert!(saved.find("Check these items").unwrap() < saved.find("After selection").unwrap());
+
+        press(&mut app, KeyCode::Char('m'));
+        let source = screen(&mut app);
+        assert!(
+            source.contains("# Title")
+                && source.contains("- Second item")
+                && source.contains("Check these items")
+        );
+        assert!(source.lines().last().unwrap().contains("Ln 4/6 · 1 sel"));
+        press(&mut app, KeyCode::Char(' '));
+        assert!(screen(&mut app).contains("Source / Rendered"));
+        press(&mut app, KeyCode::Char('m'));
+        let rendered = screen(&mut app);
+        assert!(rendered.contains("• Second item") && rendered.contains("Check these items"));
+        assert!(
+            rendered
+                .lines()
+                .last()
+                .unwrap()
+                .contains("MD  README.md · Ln 4/6")
+        );
+        press(&mut app, KeyCode::Char(' '));
+        let mut sent = false;
+        assert!(
+            !app.handle_key_with(send_key('s', KeyModifiers::NONE), |pane, body| {
+                assert_eq!(pane, "w3:p7");
+                assert_eq!(body, "[README.md:3-4]\nCheck these items");
+                sent = true;
+                Ok(())
+            })
+        );
+        assert!(sent);
+    }
+
+    #[test]
+    fn refs_jump_selects_the_original_markdown_range_in_rendered_view() {
+        let root = tempfile::tempdir().unwrap();
+        let mut source = "intro\n".repeat(36);
+        source.push_str("# Target heading\n- item one\n- item two\n- item three\n");
+        fs::write(root.path().join("README.md"), source).unwrap();
+        let mut app = refs_app("README.md:37-40", root.path());
+        press(&mut app, KeyCode::Enter);
+        let rendered = screen(&mut app);
+        assert!(rendered.contains("Target heading") && !rendered.contains("# Target heading"));
+        assert!(rendered.contains("Ln 37/40 · 1 sel"));
+        press(&mut app, KeyCode::Char('c'));
+        assert!(screen(&mut app).contains("Comment · [README.md:37-40]"));
     }
 
     #[test]

@@ -27,6 +27,7 @@ use super::{
         comment::{Comment, Outcome},
         theme,
     },
+    markdown::{self, Markdown},
     rows::{Card, CardContent, DisplayRow, Projection, wrap_comment},
 };
 
@@ -122,11 +123,12 @@ pub(super) struct TextPreview {
     text: String,
     starts: Vec<usize>,
     syntax: Option<SyntaxCache>,
+    markdown: Option<Box<Markdown>>,
     location: FileLocation,
     cursor: usize,
     card_focus: Option<usize>,
     selections: Vec<Selection>,
-    visual: Option<usize>,
+    visual: Option<RangeInclusive<usize>>,
     editor: Option<InlineEditor>,
     card_width: u16,
     vertical: usize,
@@ -163,10 +165,16 @@ impl TextPreview {
             row.saturating_sub(1).min(last)..=end_row.saturating_sub(1).min(last)
         });
         let cursor = target_rows.as_ref().map_or(0, |rows| *rows.start());
+        let markdown = markdown::supports(path).then(|| {
+            let mut markdown = Markdown::new(&text, &starts);
+            markdown.cursor = markdown.first_row(cursor);
+            Box::new(markdown)
+        });
         Self {
             text,
             starts,
             syntax,
+            markdown,
             location,
             cursor,
             card_focus: None,
@@ -206,19 +214,72 @@ impl TextPreview {
         raw_line(&self.text, &self.starts, index)
     }
 
-    fn visual_rows(&self) -> Option<RangeInclusive<usize>> {
-        self.visual
-            .map(|anchor| anchor.min(self.cursor)..=anchor.max(self.cursor))
+    pub(super) fn is_markdown(&self) -> bool {
+        self.markdown.is_some()
     }
 
-    fn selection_at(&self, row: usize) -> Option<usize> {
+    fn rendered(&self) -> Option<&Markdown> {
+        self.markdown
+            .as_deref()
+            .filter(|markdown| markdown.rendered)
+    }
+
+    fn display_cursor(&self) -> usize {
+        self.rendered()
+            .map_or(self.cursor, |markdown| markdown.cursor)
+    }
+
+    fn display_len(&self) -> usize {
+        self.rendered()
+            .map_or(self.starts.len(), |markdown| markdown.lines.len())
+    }
+
+    fn source_rows(&self, row: usize) -> RangeInclusive<usize> {
+        self.rendered().map_or(row..=row, |markdown| {
+            markdown.lines[row].source_rows.clone()
+        })
+    }
+
+    fn move_display(&mut self, row: usize) {
+        let row = row.min(self.display_len() - 1);
+        if let Some(markdown) = self.markdown.as_mut().filter(|markdown| markdown.rendered) {
+            markdown.cursor = row;
+            self.cursor = *markdown.lines[row].source_rows.start();
+        } else {
+            self.cursor = row;
+        }
+    }
+
+    fn move_source(&mut self, row: usize, end: bool) {
+        self.cursor = row;
+        if let Some(markdown) = self.markdown.as_mut().filter(|markdown| markdown.rendered) {
+            markdown.cursor = if end {
+                markdown.last_row(row)
+            } else {
+                markdown.first_row(row)
+            };
+        }
+    }
+
+    fn visual_rows(&self) -> Option<RangeInclusive<usize>> {
+        let anchor = self.visual.as_ref()?;
+        let current = self.source_rows(self.display_cursor());
+        Some(*anchor.start().min(current.start())..=*anchor.end().max(current.end()))
+    }
+
+    fn selection_in(&self, rows: &RangeInclusive<usize>) -> Option<usize> {
         let index = self
             .selections
-            .partition_point(|selection| *selection.rows.end() < row);
+            .partition_point(|selection| selection.rows.end() < rows.start());
         self.selections
             .get(index)
-            .filter(|selection| selection.rows.contains(&row))
+            .filter(|selection| selection.rows.start() <= rows.end())
             .map(|_| index)
+    }
+
+    fn current_selection(&self) -> Option<usize> {
+        self.selection_in(&(self.cursor..=self.cursor))
+            .or_else(|| self.selection_in(&self.source_rows(self.display_cursor())))
     }
 
     fn insert_selection(&mut self, rows: RangeInclusive<usize>) -> usize {
@@ -294,12 +355,13 @@ impl TextPreview {
         self.lock_visual();
     }
 
-    pub(super) fn progress(&self) -> (usize, usize, usize, bool) {
+    pub(super) fn progress(&self) -> (usize, usize, usize, bool, bool) {
         (
             self.cursor + 1,
             self.starts.len(),
             self.selections.len(),
             self.visual.is_some(),
+            self.rendered().is_some(),
         )
     }
 
@@ -310,15 +372,15 @@ impl TextPreview {
     pub(super) fn start_comment(&mut self, path: &Path, base: Option<&Path>) -> bool {
         let Some(index) = self
             .lock_visual()
-            .or_else(|| self.selection_at(self.cursor))
+            .or_else(|| self.current_selection())
             .or_else(|| (self.selections.len() == 1).then_some(0))
         else {
             return false;
         };
-        let selection = &self.selections[index];
-        self.cursor = *selection.rows.end();
+        let range = self.selections[index].range();
+        self.move_source(range.1 - 1, true);
         self.card_focus = None;
-        let range = (*selection.rows.start() + 1, self.cursor + 1);
+        let selection = &self.selections[index];
         self.editor = Some(InlineEditor {
             selection: index,
             draft: Comment::new(
@@ -354,7 +416,7 @@ impl TextPreview {
     }
 
     fn jump_selection(&mut self, forward: bool) {
-        let next = if let Some(index) = self.selection_at(self.cursor) {
+        let next = if let Some(index) = self.current_selection() {
             if forward {
                 Some(index + 1)
             } else {
@@ -371,18 +433,21 @@ impl TextPreview {
             }
         };
         if let Some(selection) = next.and_then(|index| self.selections.get(index)) {
-            self.cursor = *selection.rows.start();
+            self.move_source(*selection.rows.start(), false);
         }
     }
 
     fn projection(&self) -> Projection {
         Projection::new(
-            self.starts.len(),
+            self.display_len(),
             self.selections
                 .iter()
                 .enumerate()
                 .filter_map(|(index, selection)| {
-                    let after = *selection.rows.end();
+                    let source_end = *selection.rows.end();
+                    let after = self
+                        .rendered()
+                        .map_or(source_end, |markdown| markdown.last_row(source_end));
                     if self
                         .editor
                         .as_ref()
@@ -399,7 +464,7 @@ impl TextPreview {
                         " Comment queued · {} ",
                         FileLocation {
                             row: Some(*selection.rows.start() + 1),
-                            end_row: Some(after + 1),
+                            end_row: Some(source_end + 1),
                             col: None,
                         }
                     );
@@ -412,7 +477,8 @@ impl TextPreview {
     }
 
     fn keep_cursor_visible(&mut self, projection: &Projection) {
-        let cursor = projection.code_position(self.cursor);
+        let displayed = self.display_cursor();
+        let cursor = projection.content_position(displayed);
         let (first, end) = if let Some(card) = projection
             .cards
             .iter()
@@ -427,11 +493,7 @@ impl TextPreview {
             (first, end)
         } else if let Some(position) = self.card_focus {
             (position, position + 1)
-        } else if let Some(card) = projection
-            .cards
-            .iter()
-            .find(|card| card.after == self.cursor)
-        {
+        } else if let Some(card) = projection.cards.iter().find(|card| card.after == displayed) {
             (cursor, (card.top + card.height).min(cursor + self.page))
         } else {
             (cursor, cursor + 1)
@@ -445,14 +507,14 @@ impl TextPreview {
 
     pub(super) fn handle_key(&mut self, key: KeyEvent) {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        let last = self.starts.len() - 1;
+        let last = self.display_len() - 1;
         let previous_focus = self.card_focus.take();
         match (key.code, control) {
             (KeyCode::Char(direction @ ('d' | 'u')), true) => {
                 let projection = self.projection();
                 let half_page = (self.page / 2).max(1);
-                let current =
-                    previous_focus.unwrap_or_else(|| projection.code_position(self.cursor));
+                let current = previous_focus
+                    .unwrap_or_else(|| projection.content_position(self.display_cursor()));
                 let forward = direction == 'd';
                 let target = if forward {
                     (current + half_page).min(projection.len - 1)
@@ -461,10 +523,10 @@ impl TextPreview {
                 };
                 match projection.row_at(target) {
                     DisplayRow::Card(index) if self.visual.is_none() => {
-                        self.cursor = projection.cards[index].after;
+                        self.move_display(projection.cards[index].after);
                         self.card_focus = Some(target);
                     }
-                    _ => self.cursor = projection.code_near(target, forward).min(last),
+                    _ => self.move_display(projection.content_near(target, forward)),
                 }
                 self.vertical = if forward {
                     self.vertical + half_page
@@ -473,10 +535,10 @@ impl TextPreview {
                 };
             }
             (KeyCode::Up | KeyCode::Char('k'), false) => {
-                self.cursor = self.cursor.saturating_sub(1);
+                self.move_display(self.display_cursor().saturating_sub(1));
             }
             (KeyCode::Down | KeyCode::Char('j'), false) => {
-                self.cursor = (self.cursor + 1).min(last);
+                self.move_display(self.display_cursor() + 1);
             }
             (KeyCode::Left | KeyCode::Char('h'), false) => {
                 self.horizontal = self.horizontal.saturating_sub(1);
@@ -485,13 +547,13 @@ impl TextPreview {
                 self.horizontal = self.horizontal.saturating_add(1);
             }
             (KeyCode::Home | KeyCode::Char('g'), false) => {
-                self.cursor = 0;
+                self.move_display(0);
                 self.horizontal = 0;
             }
-            (KeyCode::End | KeyCode::Char('G'), false) => self.cursor = last,
+            (KeyCode::End | KeyCode::Char('G'), false) => self.move_display(last),
             (KeyCode::Char('x' | 'd'), false) if key.kind == KeyEventKind::Press => {
                 self.visual = None;
-                if let Some(index) = self.selection_at(self.cursor) {
+                if let Some(index) = self.current_selection() {
                     self.selections.remove(index);
                 }
             }
@@ -499,7 +561,19 @@ impl TextPreview {
                 if self.visual.is_some() {
                     self.lock_visual();
                 } else {
-                    self.visual = Some(self.cursor);
+                    self.visual = Some(self.source_rows(self.display_cursor()));
+                }
+            }
+            (KeyCode::Char('m'), false) if key.kind == KeyEventKind::Press => {
+                if let Some(markdown) = &mut self.markdown {
+                    markdown.rendered = !markdown.rendered;
+                    if markdown.rendered {
+                        markdown.cursor = markdown.first_row(self.cursor);
+                    }
+                    let projection = self.projection();
+                    self.vertical = projection
+                        .content_position(self.display_cursor())
+                        .saturating_sub(self.page / 3);
                 }
             }
             (KeyCode::Char('['), false) => self.jump_selection(false),
@@ -515,31 +589,7 @@ impl TextPreview {
         };
         for index in cache.lines.len()..end {
             let line = raw_line(&self.text, &self.starts, index);
-            // Keep a single minified or generated line from monopolizing the parser.
-            let spans = if line.len() <= 16 * 1024 {
-                cache
-                    .parser
-                    .highlight_line(line, &SYNTAXES)
-                    .ok()
-                    .map(|tokens| {
-                        let mut offset = 0;
-                        tokens
-                            .into_iter()
-                            .map(|(style, token)| {
-                                let end = offset + token.len();
-                                let span = SyntaxSpan {
-                                    range: offset..end,
-                                    style: rgb_style(style),
-                                };
-                                offset = end;
-                                span
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            let spans = highlight_line(&mut cache.parser, line);
             cache.lines.push(spans);
         }
     }
@@ -550,12 +600,21 @@ impl TextPreview {
         }
         self.page = area.height.into();
         let digits = self.starts.len().to_string().len();
-        let number_width = (digits as u16 + 2).min(area.width / 2);
+        let number_width = if self.rendered().is_some() {
+            u16::from(area.width > 2)
+        } else {
+            (digits as u16 + 2).min(area.width / 2)
+        };
         let [numbers, code] =
             Layout::horizontal([Constraint::Length(number_width), Constraint::Min(0)]).areas(area);
         if self.card_width != code.width {
             self.card_focus = None;
             self.card_width = code.width;
+        }
+        if let Some(markdown) = self.markdown.as_mut().filter(|markdown| markdown.rendered)
+            && markdown.layout(usize::from(code.width), self.starts.len(), self.cursor)
+        {
+            self.card_focus = None;
         }
         let target_start = self
             .location
@@ -569,7 +628,7 @@ impl TextPreview {
                 } else {
                     self.page / 2
                 };
-                self.vertical = self.cursor.saturating_sub(context);
+                self.vertical = self.display_cursor().saturating_sub(context);
                 if let Some(col) = self.location.col {
                     let width: usize = self
                         .raw_line(row)
@@ -587,28 +646,52 @@ impl TextPreview {
         let projection = self.projection();
         self.keep_cursor_visible(&projection);
         let end = (self.vertical + self.page).min(projection.len);
-        self.cache_through(projection.code_near(end - 1, false) + 1);
+        if self.rendered().is_none() {
+            self.cache_through(projection.content_near(end - 1, false) + 1);
+        }
         let visual = self.visual_rows();
         let mut position = self.vertical;
         while position < end {
             let y = area.y + (position - self.vertical) as u16;
             match projection.row_at(position) {
-                DisplayRow::Code(index) => {
-                    let selected = self.selection_at(index).is_some()
-                        || visual.as_ref().is_some_and(|rows| rows.contains(&index));
+                DisplayRow::Content(index) => {
+                    let source = self.source_rows(index);
+                    let selected = self.selection_in(&source).is_some()
+                        || visual.as_ref().is_some_and(|rows| {
+                            rows.start() <= source.end() && rows.end() >= source.start()
+                        });
                     let row = Rect::new(area.x, y, area.width, 1);
-                    let column = self
-                        .location
-                        .col
-                        .filter(|_| selected && Some(index) == target_start);
-                    self.draw_code_row(
-                        frame,
-                        row,
-                        (numbers.width, digits),
-                        index,
-                        selected,
-                        column,
-                    );
+                    if let Some(markdown) = self.rendered() {
+                        let mut line = markdown.lines[index].line.clone();
+                        let highlight = if index == markdown.cursor {
+                            Some(theme::LINE_CURSOR)
+                        } else if selected {
+                            Some(theme::LINE_SELECTION)
+                        } else {
+                            None
+                        };
+                        if let Some(color) = highlight {
+                            line.style = line.style.bg(color);
+                            for span in &mut line.spans {
+                                span.style = span.style.bg(color);
+                            }
+                        }
+                        frame.buffer_mut().set_style(row, line.style);
+                        frame.render_widget(line, Rect::new(code.x, y, code.width, 1));
+                    } else {
+                        let column = self
+                            .location
+                            .col
+                            .filter(|_| selected && Some(index) == target_start);
+                        self.draw_code_row(
+                            frame,
+                            row,
+                            (numbers.width, digits),
+                            index,
+                            selected,
+                            column,
+                        );
+                    }
                     position += 1;
                 }
                 DisplayRow::Card(index) => {
@@ -727,6 +810,57 @@ fn raw_line<'a>(text: &'a str, starts: &[usize], index: usize) -> &'a str {
     &text[starts[index]..starts.get(index + 1).copied().unwrap_or(text.len())]
 }
 
+fn highlight_line(parser: &mut HighlightLines<'_>, line: &str) -> Vec<SyntaxSpan> {
+    // Keep a single minified or generated line from monopolizing the parser.
+    if line.len() > 16 * 1024 {
+        return Vec::new();
+    }
+    parser
+        .highlight_line(line, &SYNTAXES)
+        .ok()
+        .map(|tokens| {
+            let mut offset = 0;
+            tokens
+                .into_iter()
+                .map(|(style, token)| {
+                    let end = offset + token.len();
+                    let span = SyntaxSpan {
+                        range: offset..end,
+                        style: rgb_style(style),
+                    };
+                    offset = end;
+                    span
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(super) fn highlight_fence(language: &str, code: &str) -> Vec<Vec<Span<'static>>> {
+    let mut parser = SYNTAXES
+        .find_syntax_by_token(language)
+        .or_else(|| syntax_for(Path::new(&format!("code.{language}")), code))
+        .map(|syntax| HighlightLines::new(syntax, &THEME));
+    code.split_inclusive('\n')
+        .map(|line| {
+            let styles = parser
+                .as_mut()
+                .map(|parser| highlight_line(parser, line))
+                .unwrap_or_default();
+            render_line(
+                line.trim_end_matches(['\n', '\r']),
+                &styles,
+                None,
+                Style::new(),
+            )
+            .spans
+            .into_iter()
+            .map(|span| Span::styled(span.content.into_owned(), span.style))
+            .collect()
+        })
+        .collect()
+}
+
 fn rgb_style(style: syntect::highlighting::Style) -> Style {
     let color = style.foreground;
     let mut output = Style::new().fg(Color::Rgb(color.r, color.g, color.b));
@@ -805,6 +939,38 @@ mod tests {
 
     fn ranges(preview: &TextPreview) -> Vec<(usize, usize)> {
         preview.selections().iter().map(Selection::range).collect()
+    }
+
+    #[test]
+    fn markdown_wrapped_rows_select_and_navigate_by_source_range() {
+        let mut preview = TextPreview::new(
+            Path::new("notes.mdx"),
+            "alpha beta gamma delta epsilon\n\n# Heading\n\nTail",
+            FileLocation::default(),
+        );
+        let mut terminal = Terminal::new(TestBackend::new(19, 10)).unwrap();
+        terminal
+            .draw(|frame| preview.draw(frame, frame.area()))
+            .unwrap();
+        let press = |preview: &mut TextPreview, ch| {
+            preview.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        };
+        for ch in ['v', 'j', 'v'] {
+            press(&mut preview, ch);
+        }
+        assert!(preview.display_cursor() > 0);
+        assert_eq!(preview.cursor, 0);
+        assert_eq!(ranges(&preview), [(1, 1)]);
+
+        for ch in ['G', 'v', 'v', '['] {
+            press(&mut preview, ch);
+        }
+        assert_eq!(preview.cursor, 0);
+        assert_eq!(ranges(&preview), [(1, 1), (5, 5)]);
+        press(&mut preview, ']');
+        assert_eq!(preview.cursor, 4);
+        press(&mut preview, 'd');
+        assert_eq!(ranges(&preview), [(1, 1)]);
     }
 
     #[test]

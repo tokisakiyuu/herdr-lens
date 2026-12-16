@@ -19,13 +19,13 @@ pub(super) enum CardContent {
 }
 
 pub(super) enum DisplayRow {
-    Code(usize),
+    Content(usize),
     Card(usize),
 }
 
 impl Projection {
     pub fn new(
-        line_count: usize,
+        content_len: usize,
         cards: impl IntoIterator<Item = (usize, CardContent, usize)>,
     ) -> Self {
         let mut extra = 0;
@@ -44,11 +44,11 @@ impl Projection {
             .collect();
         Self {
             cards,
-            len: line_count + extra,
+            len: content_len + extra,
         }
     }
 
-    pub fn code_position(&self, row: usize) -> usize {
+    pub fn content_position(&self, row: usize) -> usize {
         let before = self.cards.partition_point(|card| card.after < row);
         let extra = before
             .checked_sub(1)
@@ -63,14 +63,14 @@ impl Projection {
             if position < card.top + card.height {
                 return DisplayRow::Card(index);
             }
-            return DisplayRow::Code(position - card.extra_after());
+            return DisplayRow::Content(position - card.extra_after());
         }
-        DisplayRow::Code(position)
+        DisplayRow::Content(position)
     }
 
-    pub fn code_near(&self, position: usize, forward: bool) -> usize {
+    pub fn content_near(&self, position: usize, forward: bool) -> usize {
         match self.row_at(position) {
-            DisplayRow::Code(row) => row,
+            DisplayRow::Content(row) => row,
             DisplayRow::Card(index) => self.cards[index].after + usize::from(forward),
         }
     }

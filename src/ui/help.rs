@@ -53,6 +53,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "/               Search (Enter confirm, Esc cancel)",
             ".               Toggle hidden and ignored files",
             "Enter / z / y   Expand preview / copy path",
+            "Markdown m/Space m  Toggle rendered view / source",
             "Preview v / V   Start or lock a range (vv for one line)",
             "Preview x / d   Remove the current selection",
             "Preview Space X Clear all file selections",

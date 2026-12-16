@@ -8,6 +8,7 @@ base64 = "0.22"
 crossterm = "0.29"
 ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }

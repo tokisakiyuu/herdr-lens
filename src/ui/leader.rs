@@ -14,7 +14,7 @@ pub(super) enum Context {
     Refs,
     Git,
     FilesTree,
-    FilesPreview { text: bool },
+    FilesPreview { text: bool, markdown: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -101,6 +101,8 @@ const TEXT_SELECTIONS: &[Binding] = &[
     },
 ];
 
+const MARKDOWN: Binding = Binding::key('m', "Source / Rendered", KeyCode::Char('m'));
+
 impl Context {
     fn bindings(self) -> impl Iterator<Item = &'static Binding> {
         let local = match self {
@@ -110,10 +112,12 @@ impl Context {
             Self::FilesPreview { .. } => FILES_PREVIEW,
         };
         let selections = match self {
-            Self::FilesPreview { text: true } => TEXT_SELECTIONS,
+            Self::FilesPreview { text: true, .. } => TEXT_SELECTIONS,
             _ => &[],
         };
-        GLOBAL.iter().chain(local).chain(selections)
+        let markdown =
+            matches!(self, Self::FilesPreview { markdown: true, .. }).then_some(&MARKDOWN);
+        GLOBAL.iter().chain(local).chain(selections).chain(markdown)
     }
 
     pub fn action(self, key: KeyEvent) -> Option<Action> {

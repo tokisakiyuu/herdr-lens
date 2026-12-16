@@ -1,4 +1,5 @@
 mod kitty;
+mod markdown;
 mod rows;
 mod text;
 
@@ -94,11 +95,15 @@ impl Preview {
         matches!(self.content, Content::Text(_))
     }
 
-    pub fn text_progress(&self) -> Option<(usize, usize, usize, bool)> {
+    pub fn text_progress(&self) -> Option<(usize, usize, usize, bool, bool)> {
         match &self.content {
             Content::Text(text) => Some(text.progress()),
             Content::Image(_) => None,
         }
+    }
+
+    pub fn is_markdown(&self) -> bool {
+        matches!(&self.content, Content::Text(text) if text.is_markdown())
     }
 
     pub fn editing_comment(&self) -> bool {

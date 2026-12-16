@@ -91,6 +91,13 @@ TOML, TypeScript, TSX, JSX, Rust, and Dockerfiles. In an expanded preview, use
 `j`/`k` to scroll, `Ctrl+d`/`Ctrl+u` for half
 pages, `g`/`G` to jump to the ends, and `h`/`l` to scroll horizontally.
 
+Markdown files (`.md`, `.markdown`, and `.mdx`) open in a rendered view with
+wrapped prose, tables, and syntax-highlighted fenced code. MDX files use
+Markdown rendering, with JSX shown as text. Press `m` or
+`Space m` in the expanded preview to switch between rendered Markdown and
+source. Both views share selections and inline comments. Line numbers in
+the status bar and queued reviews refer to the Markdown source.
+
 In an expanded text preview, a Refs or Git jump with a line number selects
 the target range and moves the cursor to its first line.
 

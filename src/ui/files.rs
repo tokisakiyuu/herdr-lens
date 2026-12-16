@@ -689,6 +689,10 @@ impl Files {
             .then(|| self.preview.as_ref().is_some_and(Preview::is_text))
     }
 
+    pub fn preview_is_markdown(&self) -> bool {
+        self.fullscreen && self.preview.as_ref().is_some_and(Preview::is_markdown)
+    }
+
     pub fn clear_selections(&mut self) {
         if self.preview.as_mut().is_some_and(Preview::clear_selections) {
             self.notice = Some("File selections cleared.".into());
@@ -720,11 +724,14 @@ impl Files {
                 " COMMENT ",
                 Style::new().fg(theme::CYAN).bold(),
             ));
-        } else if progress.is_some_and(|(_, _, _, visual)| visual) {
+        } else if progress.is_some_and(|(_, _, _, visual, _)| visual) {
             spans.push(Span::styled(
                 " VISUAL ",
                 Style::new().fg(theme::AMBER).bold(),
             ));
+        }
+        if progress.is_some_and(|(_, _, _, _, rendered)| rendered) {
+            spans.push(Span::styled(" MD ", Style::new().fg(theme::BLUE).bold()));
         }
         if let Some(path) = &self.preview_path {
             let relative = self
@@ -737,7 +744,7 @@ impl Files {
                 display_text(&relative.to_string_lossy())
             )));
         }
-        if let Some((line, total, selections, _)) = progress {
+        if let Some((line, total, selections, _, _)) = progress {
             spans.push(Span::raw(format!(" · Ln {line}/{total}")));
             if selections > 0 {
                 spans.push(Span::raw(format!(" · {selections} sel")));
