@@ -13,6 +13,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{List, ListState, Paragraph},
 };
+use unicode_width::UnicodeWidthStr;
 
 use crate::{context::SessionContext, copy_target, refs::FileLocation};
 
@@ -180,6 +181,7 @@ pub(super) struct Files {
     search_before_edit: Option<String>,
     show_all: bool,
     fullscreen: bool,
+    narrow: bool,
     preview_path: Option<PathBuf>,
     preview_location: FileLocation,
     preview: Option<Preview>,
@@ -205,6 +207,7 @@ impl Files {
             search_before_edit: None,
             show_all: false,
             fullscreen: false,
+            narrow: false,
             preview_path: None,
             preview_location: FileLocation::default(),
             preview: None,
@@ -614,7 +617,8 @@ impl Files {
                 self.update_preview();
                 if self.selected_node().is_some_and(|node| node.directory) {
                     self.toggle_directory(false);
-                } else if selected && !self.editing_search() {
+                } else if self.narrow || (selected && !self.editing_search()) {
+                    self.search_before_edit = None;
                     self.fullscreen = true;
                 }
             }
@@ -695,7 +699,7 @@ impl Files {
         if self.fullscreen {
             match key.code {
                 KeyCode::Esc if key.kind == KeyEventKind::Press => {
-                    if !self.preview.as_mut().is_some_and(Preview::escape) {
+                    if self.narrow || !self.preview.as_mut().is_some_and(Preview::escape) {
                         self.leave();
                     }
                 }
@@ -757,7 +761,7 @@ impl Files {
         }
     }
 
-    pub fn status_line(&self) -> Line<'static> {
+    pub fn status_line(&self, width: usize) -> Line<'static> {
         if !self.fullscreen {
             let total = self.tree.file_count;
             let text = if self.editing_search() || !self.query.is_empty() {
@@ -768,7 +772,12 @@ impl Files {
                     total
                 )
             } else if let Some(path) = self.selected_relative() {
-                format!(" {} · {total} files", display_text(&path.to_string_lossy()))
+                let suffix = format!(" · {total} files");
+                let path = display_text(&path.to_string_lossy());
+                format!(
+                    " {}{suffix}",
+                    trim_status_path(&path, width, suffix.width())
+                )
             } else {
                 format!(" {total} files")
             };
@@ -791,25 +800,31 @@ impl Files {
         if progress.is_some_and(|(_, _, _, _, rendered)| rendered) {
             spans.push(Span::styled(" MD ", Style::new().fg(theme::BLUE).bold()));
         }
+        let tail = if let Some((line, total, selections, _, _)) = progress {
+            if selections > 0 {
+                format!(" · Ln {line}/{total} · {selections} sel")
+            } else {
+                format!(" · Ln {line}/{total}")
+            }
+        } else {
+            self.picture().map_or_else(String::new, |picture| {
+                format!(" · {}", picture.information())
+            })
+        };
         if let Some(path) = &self.preview_path {
             let relative = self
                 .root
                 .as_ref()
                 .and_then(|root| path.strip_prefix(root).ok())
                 .unwrap_or_else(|| path.file_name().map_or(path.as_path(), Path::new));
+            let path = display_text(&relative.to_string_lossy());
+            let used = spans.iter().map(Span::width).sum::<usize>() + tail.width();
             spans.push(Span::raw(format!(
                 " {}",
-                display_text(&relative.to_string_lossy())
+                trim_status_path(&path, width, used)
             )));
         }
-        if let Some((line, total, selections, _, _)) = progress {
-            spans.push(Span::raw(format!(" · Ln {line}/{total}")));
-            if selections > 0 {
-                spans.push(Span::raw(format!(" · {selections} sel")));
-            }
-        } else if let Some(picture) = self.picture() {
-            spans.push(Span::raw(format!(" · {}", picture.information())));
-        }
+        spans.push(Span::raw(tail));
         Line::from(spans)
     }
 
@@ -825,13 +840,14 @@ impl Files {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) -> Option<Rect> {
+        self.narrow = area.width < theme::NARROW_WIDTH;
         self.list_hit.area = Rect::default();
         self.preview_area = Rect::default();
         self.file_comment_area = Rect::default();
         if self.fullscreen {
             return self.draw_preview(frame, area, true);
         }
-        let [list, preview] = if area.width < 34 {
+        let [list, preview] = if self.narrow {
             [area, Rect::default()]
         } else {
             Layout::horizontal([Constraint::Percentage(36), Constraint::Min(18)]).areas(area)
@@ -924,7 +940,13 @@ impl Files {
             }
         }
 
-        self.draw_preview(frame, preview, false)
+        if self.narrow {
+            self.list_hit.area.x = list.x;
+            self.list_hit.area.width = list.width;
+            None
+        } else {
+            self.draw_preview(frame, preview, false)
+        }
     }
 
     fn draw_preview(&mut self, frame: &mut Frame, mut area: Rect, focused: bool) -> Option<Rect> {
@@ -986,6 +1008,12 @@ impl Files {
         );
         None
     }
+}
+
+fn trim_status_path(path: &str, width: usize, other: usize) -> String {
+    let available = width.saturating_sub(1);
+    let budget = available.saturating_sub(other).max(available.min(12));
+    theme::elide_left(path, budget)
 }
 
 fn project_root(context: &SessionContext) -> Option<PathBuf> {

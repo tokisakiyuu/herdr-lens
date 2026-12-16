@@ -102,7 +102,7 @@ pub struct App {
     status: Option<String>,
     help: Option<Help>,
     leader_open: bool,
-    leader_rows: Rect,
+    leader_rows: leader::MenuRows,
     chrome: Chrome,
 }
 
@@ -119,7 +119,7 @@ impl App {
             status: None,
             help: None,
             leader_open: false,
-            leader_rows: Rect::default(),
+            leader_rows: leader::MenuRows::default(),
             chrome: Chrome::default(),
         };
         app.switch_tab(startup);
@@ -213,7 +213,7 @@ impl App {
         let key_event = |key| KeyEvent::new(key, KeyModifiers::NONE);
         if self.leader_open {
             if action == Click {
-                if let Some(key) = self.leader_context().click(self.leader_rows, at) {
+                if let Some(key) = self.leader_rows.click(at) {
                     return self.handle_key_with(key_event(key), send);
                 }
                 self.leader_open = false;
@@ -563,42 +563,75 @@ impl App {
         })
     }
 
-    fn tab_spans(&self) -> Vec<Span<'static>> {
-        [
-            (Tab::Refs, " 1 Refs "),
-            (Tab::Git, " 2 Git "),
-            (Tab::Files, " 3 Files "),
-        ]
-        .into_iter()
-        .map(|(tab, label)| {
-            let style = if tab == self.tab {
-                Style::new().fg(theme::CYAN).bg(theme::SELECTED).bold()
-            } else {
-                Style::new().fg(theme::TEXT)
-            };
-            Span::styled(label, style)
-        })
-        .collect()
+    fn tab_spans(&self, width: u16) -> Vec<Span<'static>> {
+        let labels = if width >= theme::NARROW_WIDTH {
+            [" 1 Refs ", " 2 Git ", " 3 Files "]
+        } else if width >= 24 {
+            [" 1R ", " 2G ", " 3F "]
+        } else if width >= 15 {
+            ["1R", "2G", "3F"]
+        } else {
+            ["1", "2", "3"]
+        };
+        [Tab::Refs, Tab::Git, Tab::Files]
+            .into_iter()
+            .zip(labels)
+            .map(|(tab, label)| {
+                let style = if tab == self.tab {
+                    Style::new().fg(theme::CYAN).bg(theme::SELECTED).bold()
+                } else {
+                    Style::new().fg(theme::TEXT)
+                };
+                Span::styled(label, style)
+            })
+            .collect()
+    }
+
+    fn agent_span(&self, width: u16, controls: usize) -> Span<'static> {
+        let mut available = usize::from(width).saturating_sub(controls);
+        let mut agent = self.agent_badge();
+        if width < theme::NARROW_WIDTH {
+            available = available.min(16);
+            if agent.width() + 2 > available {
+                let context = &self.overlay.capture.context;
+                agent = display_text(context.agent.as_deref().unwrap_or("shell"));
+            }
+        }
+        let agent = if available < 3 {
+            String::new()
+        } else {
+            format!(" {} ", theme::elide_left(&agent, available - 2))
+        };
+        Span::styled(agent, Style::new().fg(theme::GREEN).bold())
     }
 
     fn draw_hud(&mut self, frame: &mut Frame, area: Rect, y: u16) {
-        let mut spans = vec![Span::styled(
-            format!(" {} ", self.agent_badge()),
-            Style::new().fg(theme::GREEN),
-        )];
-        spans.extend(self.tab_spans());
+        let mut spans = self.tab_spans(area.width);
         let mut keys = TAB_KEYS.to_vec();
+        let (space, help) = if area.width < 15 {
+            ("Space", "?")
+        } else {
+            (" Space ", "? ")
+        };
+        let space = Span::styled(space, Style::new().fg(theme::BLUE).bold());
+        let help = Span::styled(help, Style::new().fg(theme::BLUE).bold());
+        let mut reserved =
+            spans.iter().map(Span::width).sum::<usize>() + space.width() + help.width();
         if let Some(count) = self
             .files
             .as_ref()
             .map(Files::queued_count)
             .filter(|&count| count > 0)
         {
-            spans.push(review_badge(count));
-            keys.push(Some(KeyCode::Char('S')));
+            let review = review_badge(count, area.width < theme::NARROW_WIDTH);
+            if reserved + review.width() <= usize::from(area.width) {
+                reserved += review.width();
+                spans.push(review);
+                keys.push(Some(KeyCode::Char('S')));
+            }
         }
-        spans.push(Span::styled(" Space ", Style::new().fg(theme::BLUE).bold()));
-        spans.push(Span::styled("? ", Style::new().fg(theme::BLUE).bold()));
+        spans.insert(0, self.agent_span(area.width, reserved));
+        spans.extend([space, help]);
         keys.extend([Some(KeyCode::Char(' ')), Some(KeyCode::Char('?'))]);
         let line = Line::from(spans);
         let width = line.width().min(usize::from(area.width)) as u16;
@@ -622,6 +655,11 @@ impl App {
                 None
             };
             if let Some((x, y)) = position {
+                let y = if self.refs.drawer_contains(Position::new(x, y)) {
+                    area.y
+                } else {
+                    y
+                };
                 let notice = Rect::new(x, y, width, 1);
                 self.chrome.areas.push(notice);
                 theme::paint(frame, notice, theme::BAR);
@@ -642,35 +680,21 @@ impl App {
         .areas(area);
         theme::paint(frame, area, theme::BASE);
         theme::paint(frame, header, theme::BAR);
-        let mut spans = vec![Span::styled(
-            format!(" {} ", self.agent_badge()),
-            Style::new().fg(theme::GREEN).bold(),
-        )];
-        spans.extend(self.tab_spans());
+        let mut spans = self.tab_spans(header.width);
+        let tab_width = spans.iter().map(Span::width).sum();
+        spans.insert(0, self.agent_span(header.width, tab_width));
         if let Some(branch) = &self.overlay.capture.context.git_branch {
-            spans.push(Span::raw(format!(" · {}", display_text(branch))));
+            let label = Span::raw(format!(" · {}", display_text(branch)));
+            if spans.iter().map(Span::width).sum::<usize>() + label.width()
+                <= usize::from(header.width)
+            {
+                spans.push(label);
+            }
         }
         let line = Line::from(spans);
         self.chrome.record(header, &line, TAB_KEYS);
         frame.render_widget(line, header);
 
-        let (left, image_area) = if self.tab == Tab::Files {
-            let files = self.files.as_mut().unwrap();
-            let image_area = files.draw(frame, body);
-            let left = match self.status.as_deref().or(files.status()) {
-                Some(notice) => status_notice(notice),
-                None => files.status_line(),
-            };
-            (left, image_area)
-        } else {
-            let git = self.git.as_mut().unwrap();
-            let image_area = git.draw(frame, body);
-            let left = match self.status.as_deref().or(git.status()) {
-                Some(notice) => status_notice(notice),
-                None => Line::raw(git.status_line()),
-            };
-            (left, image_area)
-        };
         theme::paint(frame, footer, theme::BAR);
         let count = self.files.as_ref().map_or(0, Files::queued_count);
         let space = Span::styled(" Space ", Style::new().fg(theme::BLUE).bold());
@@ -685,10 +709,28 @@ impl App {
         };
         let right_width = right.width().min(usize::from(footer.width)) as u16;
         let split = footer.width - right_width;
+        let left_width = split.saturating_sub(1);
+        let (left, image_area) = if self.tab == Tab::Files {
+            let files = self.files.as_mut().unwrap();
+            let image_area = files.draw(frame, body);
+            let left = match self.status.as_deref().or(files.status()) {
+                Some(notice) => status_notice(notice),
+                None => files.status_line(usize::from(left_width)),
+            };
+            (left, image_area)
+        } else {
+            let git = self.git.as_mut().unwrap();
+            let image_area = git.draw(frame, body);
+            let left = match self.status.as_deref().or(git.status()) {
+                Some(notice) => status_notice(notice),
+                None => Line::raw(git.status_line(usize::from(left_width))),
+            };
+            (left, image_area)
+        };
         frame.render_widget(
             left,
             Rect {
-                width: split.saturating_sub(1),
+                width: left_width,
                 ..footer
             },
         );
@@ -712,9 +754,13 @@ fn status_notice(notice: &str) -> Line<'static> {
     )
 }
 
-fn review_badge(count: usize) -> Span<'static> {
+fn review_badge(count: usize, compact: bool) -> Span<'static> {
     Span::styled(
-        format!(" Review: {count} · S send "),
+        if compact {
+            format!(" Review {count} ")
+        } else {
+            format!(" Review: {count} · S send ")
+        },
         Style::new().fg(theme::AMBER).bold(),
     )
 }
@@ -747,6 +793,10 @@ mod tests {
     use super::*;
 
     fn refs_app(text: &str, root: &Path) -> App {
+        refs_app_with_height(text, root, 10)
+    }
+
+    fn refs_app_with_height(text: &str, root: &Path, height: u16) -> App {
         App::new(Overlay {
             binary: "herdr".into(),
             capture: PaneCapture {
@@ -754,7 +804,7 @@ mod tests {
                     cwd: Some(root.to_owned()),
                     ..SessionContext::default()
                 },
-                snapshot: parse_frame(240, 10, text).unwrap(),
+                snapshot: parse_frame(240, height, text).unwrap(),
             },
             tab: Tab::Refs,
             enrich_osc8: false,
@@ -1709,6 +1759,264 @@ mod tests {
             }
         }
         panic!("missing {text:?} in {}", screen(app));
+    }
+
+    fn phone() -> Terminal<TestBackend> {
+        Terminal::new(TestBackend::new(50, 32)).unwrap()
+    }
+
+    fn phone_draw(app: &mut App, terminal: &mut Terminal<TestBackend>) -> String {
+        terminal
+            .draw(|frame| {
+                app.draw(frame);
+            })
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(50)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn narrow_refs_bottom_sheet_wraps_targets_and_clicks_on_continuations() {
+        let root = tempfile::tempdir().unwrap();
+        let path = "long-directory-with-a-name-that-uses-more-than-one-row";
+        fs::create_dir(root.path().join(path)).unwrap();
+        fs::write(
+            root.path().join(path).join("project-source.rs"),
+            "first\nsecond",
+        )
+        .unwrap();
+        let url = "https://example.test/a/long/url/with/parts/that/require/wrapping/for/mobile";
+        let mut source = format!("{url}\r\nTOP-MARK\r\n{path}/project-source.rs:2");
+        for index in 0..20 {
+            source.push_str(&format!("\r\nhttps://extra.test/{index:02}"));
+        }
+        source.push_str("\x1b[12;1HTOP-MARK");
+        let mut app = refs_app_with_height(&source, &root.path().canonicalize().unwrap(), 32);
+        let mut terminal = phone();
+        press(&mut app, KeyCode::Char('v'));
+        let screen = phone_draw(&mut app, &mut terminal);
+        let (title_row, title) = screen
+            .lines()
+            .enumerate()
+            .find(|(_, row)| row.contains("References"))
+            .unwrap();
+        assert_eq!(title_row, 14);
+        assert!(title.starts_with(" References"));
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(0, title_row as u16)].bg, theme::PANEL);
+        assert_eq!(buffer[(49, title_row as u16)].bg, theme::PANEL);
+        assert_eq!(buffer[(0, 11)].symbol(), "T");
+        assert!(screen.lines().last().unwrap().contains("Space ?"));
+        let cursor = app.refs.cursor();
+        event_at(
+            &mut app,
+            crossterm::event::MouseEventKind::ScrollDown,
+            Position::new(49, 29),
+        );
+        let scrolled = phone_draw(&mut app, &mut terminal);
+        assert_ne!(scrolled, screen);
+        assert_eq!(app.refs.cursor(), cursor);
+        let continuation = (0..8)
+            .find_map(|_| {
+                let screen = phone_draw(&mut app, &mut terminal);
+                let row = screen
+                    .lines()
+                    .enumerate()
+                    .find(|(y, row)| *y > title_row && row.contains("project-source.rs:2"));
+                if let Some((row, _)) = row {
+                    Some(row as u16)
+                } else {
+                    event_at(
+                        &mut app,
+                        crossterm::event::MouseEventKind::ScrollDown,
+                        Position::new(49, 29),
+                    );
+                    None
+                }
+            })
+            .unwrap();
+        let at = Position::new(49, continuation);
+        click(&mut app, at);
+        assert_eq!(app.tab, Tab::Refs);
+        assert_eq!(app.refs.cursor().y, 2);
+        phone_draw(&mut app, &mut terminal);
+        click(&mut app, at);
+        assert_eq!(app.tab, Tab::Files);
+        assert!(phone_draw(&mut app, &mut terminal).contains("second"));
+    }
+
+    #[test]
+    fn narrow_files_use_a_full_width_tree_and_single_click_preview() {
+        let root = tempfile::tempdir().unwrap();
+        let path = "long-project-directory-containing-preview-fixtures";
+        fs::create_dir(root.path().join(path)).unwrap();
+        fs::write(root.path().join(path).join("files.rs"), "preview-body").unwrap();
+        let mut app = refs_app("", root.path());
+        let mut terminal = phone();
+        press(&mut app, KeyCode::Char('3'));
+        let tree = phone_draw(&mut app, &mut terminal);
+        assert_eq!(terminal.backend().buffer()[(49, 3)].bg, theme::PANEL);
+        assert!(!tree.contains("preview-body"));
+
+        let file_row = tree
+            .lines()
+            .position(|line| line.contains("files.rs"))
+            .unwrap() as u16;
+        click(&mut app, Position::new(48, file_row));
+        assert_eq!(
+            app.files.as_ref().unwrap().expanded_preview_is_text(),
+            Some(true)
+        );
+        let preview = phone_draw(&mut app, &mut terminal);
+        assert!(preview.contains("preview-body"));
+        let footer = preview.lines().last().unwrap();
+        assert!(footer.contains('…') && footer.contains("files.rs") && footer.ends_with(" Space "));
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Esc);
+        assert!(phone_draw(&mut app, &mut terminal).contains("Files (1)"));
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 1);
+        press(&mut app, KeyCode::Enter);
+        assert!(phone_draw(&mut app, &mut terminal).contains("preview-body"));
+        leader_key(&mut app, KeyCode::Char('e'));
+        assert!(phone_draw(&mut app, &mut terminal).contains("Files (1)"));
+    }
+
+    #[test]
+    fn narrow_git_taps_wrapped_change_rows_and_restores_the_list() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(root.path())
+                .args(["init", "-q"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let directory = root
+            .path()
+            .join("long-project-directory-with-a-more-descriptive-name");
+        fs::create_dir(&directory).unwrap();
+        fs::write(directory.join("b.rs"), "narrow-diff-contents").unwrap();
+        let mut app = refs_app("", root.path());
+        app.overlay.capture.context.git_root = Some(root.path().to_owned());
+        press(&mut app, KeyCode::Char('2'));
+        let mut terminal = phone();
+        let list = phone_draw(&mut app, &mut terminal);
+        assert_eq!(terminal.backend().buffer()[(49, 3)].bg, theme::PANEL);
+        assert!(!list.contains("narrow-diff-contents"));
+        let row = list
+            .lines()
+            .position(|line| line.contains("/b.rs"))
+            .unwrap();
+        click(&mut app, Position::new(49, row as u16));
+        let diff = phone_draw(&mut app, &mut terminal);
+        assert!(
+            diff.contains("narrow-diff-contents") && !diff.contains("Changes"),
+            "{diff}"
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(phone_draw(&mut app, &mut terminal).contains("Changes"));
+        press(&mut app, KeyCode::Enter);
+        assert!(phone_draw(&mut app, &mut terminal).contains("narrow-diff-contents"));
+        press(&mut app, KeyCode::Char('z'));
+        assert!(phone_draw(&mut app, &mut terminal).contains("Changes"));
+    }
+
+    #[test]
+    fn narrow_chrome_keeps_touch_targets_and_modals_inside_the_viewport() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("demo.rs"), "text").unwrap();
+        let mut app = refs_app("", root.path());
+        app.overlay.capture.context.agent = Some("a-very-long-agent-name-that-cannot-fit".into());
+        app.overlay.capture.context.agent_status =
+            Some("a-very-long-agent-status-that-cannot-fit".into());
+        app.overlay.capture.context.git_branch =
+            Some("a-very-long-git-branch-that-cannot-fit".into());
+        let mut terminal = phone();
+        let hud = phone_draw(&mut app, &mut terminal);
+        let hud = hud.lines().last().unwrap();
+        for text in ["1R", "2G", "3F", "Space ?"] {
+            assert!(hud.contains(text), "{hud}");
+        }
+        click(&mut app, Position::new(hud.find("3F").unwrap() as u16, 31));
+        assert_eq!(app.tab, Tab::Files);
+        press(&mut app, KeyCode::Char('a'));
+        let screen = phone_draw(&mut app, &mut terminal);
+        let header = screen.lines().next().unwrap();
+        assert!(header.contains("1R") && header.contains("2G") && header.contains("3F"));
+        assert!(!header.contains("a-very-long-git-branch"));
+        assert!(
+            screen
+                .lines()
+                .last()
+                .unwrap()
+                .ends_with(" Review 1  Space ")
+        );
+        click(&mut app, Position::new(47, 31));
+        let menu = phone_draw(&mut app, &mut terminal);
+        assert!(menu.contains("Send review (1) & close") && menu.contains("All shortcuts"));
+        let (row, line) = menu
+            .lines()
+            .enumerate()
+            .find(|(_, row)| row.contains("All shortcuts"))
+            .unwrap();
+        click(
+            &mut app,
+            Position::new(line.find("All shortcuts").unwrap() as u16, row as u16),
+        );
+        let help = phone_draw(&mut app, &mut terminal);
+        assert!(help.contains("Keyboard shortcuts"));
+        let area = app.help.as_ref().unwrap().area;
+        assert!(area.x >= 1 && area.right() <= 49);
+    }
+
+    #[test]
+    fn kitty_images_clear_when_resizing_to_a_narrow_list_or_returning_to_the_tree() {
+        let root = tempfile::tempdir().unwrap();
+        image::DynamicImage::new_rgba8(4, 2)
+            .save(root.path().join("image.png"))
+            .unwrap();
+        let mut app = refs_app("", root.path());
+        press(&mut app, KeyCode::Char('3'));
+        let mut terminal = Terminal::new(TestBackend::new(76, 32)).unwrap();
+        let mut bytes = Vec::new();
+        let mut graphics = KittyOutput::new(&mut bytes);
+        let mut draw = |app: &mut App, terminal: &mut Terminal<TestBackend>| {
+            let mut area = None;
+            terminal.draw(|frame| area = app.draw(frame)).unwrap();
+            graphics
+                .show(
+                    area.zip(app.picture())
+                        .map(|(area, picture)| (picture, area)),
+                )
+                .unwrap();
+            area
+        };
+        let split = draw(&mut app, &mut terminal).unwrap();
+        assert!(split.x > 0);
+        terminal.backend_mut().resize(50, 32);
+        assert!(draw(&mut app, &mut terminal).is_none());
+        press(&mut app, KeyCode::Enter);
+        let expanded = draw(&mut app, &mut terminal).unwrap();
+        assert!(expanded.x < split.x);
+        press(&mut app, KeyCode::Esc);
+        assert!(draw(&mut app, &mut terminal).is_none());
+        drop(graphics);
+        assert_eq!(
+            String::from_utf8(bytes)
+                .unwrap()
+                .matches("\x1b_Ga=d,d=a,q=2\x1b\\")
+                .count(),
+            2
+        );
     }
 
     #[test]

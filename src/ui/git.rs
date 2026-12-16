@@ -9,6 +9,8 @@ use ratatui::{
     widgets::{List, ListItem, ListState, Paragraph, Wrap},
 };
 
+use unicode_width::UnicodeWidthStr;
+
 use crate::{
     context::SessionContext,
     copy_target,
@@ -38,9 +40,12 @@ pub(super) struct GitView {
     detail: Option<Detail>,
     scroll: DiffScroll,
     fullscreen: bool,
+    narrow: bool,
     notice: Option<String>,
     list_hit: ListHit,
     detail_area: Rect,
+    display_rows: Vec<Option<usize>>,
+    display_list: ListState,
 }
 
 impl GitView {
@@ -54,9 +59,12 @@ impl GitView {
             detail: None,
             scroll: DiffScroll::default(),
             fullscreen: false,
+            narrow: false,
             notice: None,
             list_hit: ListHit::default(),
             detail_area: Rect::default(),
+            display_rows: Vec::new(),
+            display_list: ListState::default(),
         };
         view.refresh(context);
         view
@@ -150,16 +158,20 @@ impl GitView {
     pub fn mouse(&mut self, action: mouse::Action, at: Position) {
         if let Some(row) = self.list_hit.row(at) {
             match action {
-                mouse::Action::Click if self.list_rows.binary_search(&row).is_ok() => {
-                    if self.list.selected() != Some(row) {
-                        self.notice = None;
-                        self.list.select(Some(row));
-                        self.load_detail();
+                mouse::Action::Click => {
+                    if let Some(Some(row)) = self.display_rows.get(row).copied() {
+                        if self.list.selected() != Some(row) {
+                            self.notice = None;
+                            self.list.select(Some(row));
+                            self.load_detail();
+                        }
+                        if self.narrow && self.detail.is_some() {
+                            self.fullscreen = true;
+                        }
                     }
                 }
                 mouse::Action::Scroll(delta) => {
-                    let count = self.list_rows.last().map_or(0, |row| row + 1);
-                    self.list_hit.scroll(delta, count);
+                    self.list_hit.scroll(delta, self.display_rows.len())
                 }
                 _ => {}
             }
@@ -252,13 +264,13 @@ impl GitView {
         }
     }
 
-    pub fn status_line(&self) -> String {
+    pub fn status_line(&self, width: usize) -> String {
         self.selected().map_or_else(String::new, |change| {
-            format!(
-                " {} · {} changes",
-                display_text(&change.path.to_string_lossy()),
-                self.changes.len()
-            )
+            let path = display_text(&change.path.to_string_lossy());
+            let suffix = format!(" · {} changes", self.changes.len());
+            let width = width.saturating_sub(1);
+            let budget = width.saturating_sub(suffix.width()).max(width.min(12));
+            format!(" {}{suffix}", theme::elide_left(&path, budget))
         })
     }
 
@@ -267,6 +279,7 @@ impl GitView {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) -> Option<Rect> {
+        self.narrow = area.width < theme::NARROW_WIDTH;
         self.list_hit.area = Rect::default();
         self.detail_area = Rect::default();
         if self.changes.is_empty() {
@@ -283,9 +296,9 @@ impl GitView {
         }
         let detail = if self.fullscreen {
             area
-        } else if area.width < 46 {
+        } else if self.narrow {
             self.draw_list(frame, area);
-            Rect::default()
+            return None;
         } else {
             let [list, detail] =
                 Layout::horizontal([Constraint::Percentage(40), Constraint::Min(24)]).areas(area);
@@ -297,10 +310,13 @@ impl GitView {
     }
 
     fn draw_list(&mut self, frame: &mut Frame, area: Rect) {
-        let area = theme::section(frame, area, "Changes", theme::PANEL);
+        let panel = area;
+        let area = theme::section(frame, panel, "Changes", theme::PANEL);
         let mut items = Vec::with_capacity(self.changes.len() + 3);
         let mut group = None;
-        for change in &self.changes {
+        self.display_rows.clear();
+        let mut selected_row = None;
+        for (change, &row) in self.changes.iter().zip(&self.list_rows) {
             if group != Some(change.group) {
                 let title = match change.group {
                     Group::Staged => "Staged",
@@ -311,6 +327,7 @@ impl GitView {
                     title,
                     Style::new().fg(theme::CYAN).bold(),
                 )));
+                self.display_rows.push(None);
                 group = Some(change.group);
             }
             let stats = match change.stats {
@@ -336,10 +353,33 @@ impl GitView {
                 name.push_str(" ← ");
                 name.push_str(&display_text(&original.to_string_lossy()));
             }
-            spans.push(Span::raw(name));
+            let selected = self.list.selected() == Some(row);
+            if selected {
+                selected_row = Some(items.len());
+            }
+            let wrapped = if self.narrow {
+                let prefix = spans.iter().map(Span::width).sum::<usize>();
+                let width = usize::from(area.width).saturating_sub(prefix + 2).max(1);
+                theme::wrap_text(&name, width, usize::MAX)
+            } else {
+                vec![name]
+            };
+            let mut lines = wrapped.into_iter();
+            spans.push(Span::raw(lines.next().unwrap_or_default()));
             items.push(ListItem::new(Line::from(spans)));
+            self.display_rows.push(Some(row));
+            for line in lines {
+                let style = if selected {
+                    theme::SELECTION
+                } else {
+                    Style::new()
+                };
+                items.push(ListItem::new(Line::styled(line, style)));
+                self.display_rows.push(Some(row));
+            }
         }
         let count = items.len();
+        *self.display_list.selected_mut() = selected_row;
         self.list_hit.draw(
             frame,
             List::new(items)
@@ -347,8 +387,12 @@ impl GitView {
                 .highlight_style(theme::SELECTION),
             area,
             count,
-            &mut self.list,
+            &mut self.display_list,
         );
+        if self.narrow {
+            self.list_hit.area.x = panel.x;
+            self.list_hit.area.width = panel.width;
+        }
     }
 
     fn draw_detail(&mut self, frame: &mut Frame, area: Rect) -> Option<Rect> {

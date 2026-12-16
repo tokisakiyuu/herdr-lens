@@ -7,6 +7,11 @@ use ratatui::{
     widgets::Clear,
 };
 
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+pub const NARROW_WIDTH: u16 = 76;
+
 pub const BASE: Color = Color::Rgb(0x1a, 0x1b, 0x26);
 pub const PANEL: Color = Color::Rgb(0x1f, 0x23, 0x35);
 pub const MODAL: Color = Color::Rgb(0x29, 0x2e, 0x42);
@@ -101,6 +106,57 @@ pub fn card(frame: &mut Frame, area: Rect, title: Line<'_>) -> Rect {
     paint(frame, band, BAR);
     frame.render_widget(title.alignment(Alignment::Left), inset(band, 1, 0));
     inset(body, 1, 1)
+}
+
+pub fn elide_left(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut used = 1;
+    let mut start = text.len();
+    for (index, glyph) in text.grapheme_indices(true).rev() {
+        used += glyph.width();
+        if used > width {
+            break;
+        }
+        start = index;
+    }
+    format!("…{}", &text[start..])
+}
+
+pub fn wrap_text(text: &str, width: usize, max_lines: usize) -> Vec<String> {
+    if width == 0 || max_lines == 0 {
+        return Vec::new();
+    }
+    let mut lines = vec![String::new()];
+    let mut used = 0;
+    for glyph in text.graphemes(true) {
+        let (glyph, size) = if glyph.width() > width {
+            ("�", 1)
+        } else {
+            (glyph, glyph.width())
+        };
+        if used + size > width {
+            if lines.len() == max_lines {
+                let line = lines.last_mut().unwrap();
+                if used == width
+                    && let Some((last, _)) = line.grapheme_indices(true).next_back()
+                {
+                    line.truncate(last);
+                }
+                line.push('…');
+                break;
+            }
+            lines.push(String::new());
+            used = 0;
+        }
+        lines.last_mut().unwrap().push_str(glyph);
+        used += size;
+    }
+    lines
 }
 
 #[cfg(test)]

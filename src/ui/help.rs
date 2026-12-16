@@ -102,13 +102,38 @@ impl Help {
             lines.extend(shortcuts.iter().map(|text| Line::raw(*text)));
         }
 
-        let title = Line::from(vec![
+        let bounds = frame.area();
+        let mut title = Line::from(vec![
             Span::styled("Keyboard shortcuts", heading),
             Span::raw("  ·  ↑↓ scroll  ·  ?/Esc close  ·  q quit "),
         ]);
-        let width = lines.iter().map(Line::width).max().unwrap_or_default() + 4;
-        let width = width.max(title.width() + 2) as u16;
-        let area = theme::centered(frame.area(), width, lines.len() as u16 + 3);
+        let width =
+            (lines.iter().map(Line::width).max().unwrap_or_default() + 4).max(title.width() + 2);
+        let width = if bounds.width < theme::NARROW_WIDTH {
+            width.min(usize::from(bounds.width.saturating_sub(2)))
+        } else {
+            width
+        };
+        if title.width() + 2 > width {
+            title = Line::styled("Keyboard shortcuts", heading);
+        }
+        if bounds.width < theme::NARROW_WIDTH {
+            lines = lines
+                .into_iter()
+                .flat_map(|line| {
+                    let text: String = line
+                        .spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect();
+                    let style = line.spans.first().map_or(Style::new(), |span| span.style);
+                    theme::wrap_text(&text, width.saturating_sub(2), usize::MAX)
+                        .into_iter()
+                        .map(move |row| Line::styled(row, style))
+                })
+                .collect();
+        }
+        let area = theme::centered(bounds, width as u16, lines.len() as u16 + 3);
         self.area = area;
         theme::paint(frame, area, theme::MODAL);
         let [header, body] =

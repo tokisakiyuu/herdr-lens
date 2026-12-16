@@ -15,7 +15,6 @@ use ratatui::{
     text::Line,
     widgets::{Block, BorderType, List, ListItem, ListState, Padding, Paragraph},
 };
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
@@ -51,6 +50,8 @@ pub struct References {
     drawer_area: Rect,
     tooltip_area: Rect,
     list_hit: ListHit,
+    drawer_rows: Vec<Option<usize>>,
+    drawer_state: ListState,
 }
 
 impl References {
@@ -87,6 +88,8 @@ impl References {
             drawer_area: Rect::default(),
             tooltip_area: Rect::default(),
             list_hit: ListHit::default(),
+            drawer_rows: Vec::new(),
+            drawer_state: ListState::default(),
             browser_access: browser_access(cfg!(target_os = "macos"), |name| env::var_os(name)),
         };
         if !view.occurrences.is_empty() {
@@ -126,6 +129,7 @@ impl References {
         }
         if interacted {
             next.list_hit = std::mem::take(&mut self.list_hit);
+            next.drawer_state = self.drawer_state;
         }
         *self = next;
     }
@@ -195,14 +199,13 @@ impl References {
         if self.drawer_area.contains(at) {
             match action {
                 mouse::Action::Scroll(delta) => {
-                    let count = self.entries.last().map_or(0, |&(_, row)| row + 1);
-                    self.list_hit.scroll(delta, count);
+                    self.list_hit.scroll(delta, self.drawer_rows.len());
                 }
                 mouse::Action::Click => {
                     if let Some(row) = self.list_hit.row(at)
-                        && let Ok(entry) = self.entries.binary_search_by_key(&row, |&(_, row)| row)
+                        && let Some(Some(entry)) = self.drawer_rows.get(row).copied()
                     {
-                        if self.list.selected() == Some(row) {
+                        if self.list.selected() == Some(self.entries[entry].1) {
                             return self.open_current();
                         }
                         self.list_focused = true;
@@ -335,27 +338,42 @@ impl References {
         self.drawer_area = Rect::default();
         let mut tooltip_area = area;
         if self.show_list && !area.is_empty() {
-            let width = ((u32::from(area.width) * 2 / 5) as u16)
-                .max(22)
-                .min(area.width);
-            // Keep list rows in place when the HUD moves between the top and bottom.
-            let drawer = Rect::new(
-                area.right() - width,
-                area.y + 1,
-                width,
-                area.height.saturating_sub(2),
-            );
+            let narrow = area.width < theme::NARROW_WIDTH;
+            // Reserve both possible HUD rows so the drawer stays put after a click.
+            let available = area.height.saturating_sub(2);
+            let drawer = if narrow {
+                let height = ((u32::from(area.height) * 55 / 100) as u16)
+                    .max(6)
+                    .min(available);
+                Rect::new(
+                    area.x,
+                    area.bottom().saturating_sub(height + 1),
+                    area.width,
+                    height,
+                )
+            } else {
+                let width = ((u32::from(area.width) * 2 / 5) as u16)
+                    .max(22)
+                    .min(area.width);
+                Rect::new(area.right() - width, area.y + 1, width, available)
+            };
             let base = capture
                 .context
                 .working_dir()
                 .or(capture.context.git_root.as_deref());
             self.drawer_area = drawer;
-            self.draw_list(frame, drawer, base);
-            if drawer.x.saturating_sub(area.x) >= 18 {
+            self.draw_list(frame, drawer, base, narrow);
+            if narrow && !drawer.is_empty() {
+                tooltip_area.height = drawer.y.saturating_sub(area.y);
+            } else if drawer.x.saturating_sub(area.x) >= 18 {
                 tooltip_area.width = drawer.x - area.x;
             }
         }
         self.tooltip_area = self.draw_tooltip(frame, tooltip_area, hud_y);
+    }
+
+    pub fn drawer_contains(&self, at: Position) -> bool {
+        self.drawer_area.contains(at)
     }
 
     fn draw_snapshot(&self, frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
@@ -423,7 +441,7 @@ impl References {
         let Some(reference) = self.current() else {
             return Rect::default();
         };
-        if area.width < 8 || area.height < 3 {
+        if area.width < 8 || area.height < 3 || reference.y >= area.height {
             return Rect::default();
         }
         let anchor = area.y + reference.y.min(area.height - 1);
@@ -456,7 +474,7 @@ impl References {
             .min(usize::from(area.width))
             .min(76);
         let show_hint = room > 3;
-        let mut lines: Vec<_> = wrap_target(
+        let mut lines: Vec<_> = theme::wrap_text(
             &target,
             width - 4,
             usize::from(room - 2 - u16::from(show_hint)),
@@ -485,16 +503,20 @@ impl References {
         bubble
     }
 
-    fn draw_list(&mut self, frame: &mut Frame, area: Rect, base: Option<&Path>) {
+    fn draw_list(&mut self, frame: &mut Frame, area: Rect, base: Option<&Path>, wrap: bool) {
         let title = if self.list_focused {
             "References  ·  f snapshot"
         } else {
             "References  ·  f focus"
         };
-        let area = theme::section(frame, area, title, theme::PANEL);
+        let drawer = area;
+        let area = theme::section(frame, drawer, title, theme::PANEL);
         let mut items = Vec::new();
+        self.drawer_rows.clear();
+        let selected = self.list.selected();
+        let mut selected_row = None;
         let mut group = None;
-        for &(index, _) in &self.entries {
+        for (entry, &(index, row)) in self.entries.iter().enumerate() {
             let target = &self.occurrences[index].target;
             let kind = target.kind();
             if group != Some(kind) {
@@ -507,12 +529,34 @@ impl References {
                     name,
                     Style::new().fg(reference_color(kind)).bold(),
                 )));
+                self.drawer_rows.push(None);
                 group = Some(kind);
             }
-            let label = base.map_or_else(|| target.to_string(), |base| target.label(base));
-            items.push(ListItem::new(display_text(&label)));
+            let label =
+                display_text(&base.map_or_else(|| target.to_string(), |base| target.label(base)));
+            let labels = if wrap {
+                theme::wrap_text(
+                    &label,
+                    usize::from(area.width.saturating_sub(2)),
+                    usize::MAX,
+                )
+            } else {
+                vec![label]
+            };
+            if selected == Some(row) && !labels.is_empty() {
+                selected_row = Some(items.len());
+            }
+            for label in labels {
+                let mut item = ListItem::new(label);
+                if selected == Some(row) {
+                    item = item.style(theme::SELECTION);
+                }
+                items.push(item);
+                self.drawer_rows.push(Some(entry));
+            }
         }
         let count = items.len();
+        *self.drawer_state.selected_mut() = selected_row;
         self.list_hit.draw(
             frame,
             List::new(items)
@@ -520,8 +564,12 @@ impl References {
                 .highlight_style(theme::SELECTION),
             area,
             count,
-            &mut self.list,
+            &mut self.drawer_state,
         );
+        if wrap {
+            self.list_hit.area.x = drawer.x;
+            self.list_hit.area.width = drawer.width;
+        }
     }
 }
 
@@ -531,31 +579,6 @@ fn reference_color(kind: Kind) -> Color {
         Kind::Location => theme::AMBER,
         Kind::File => theme::GREEN,
     }
-}
-
-fn wrap_target(target: &str, width: usize, max_lines: usize) -> Vec<String> {
-    let mut lines = vec![String::new()];
-    let mut used = 0;
-    for grapheme in target.graphemes(true) {
-        let size = grapheme.width();
-        if used + size > width {
-            if lines.len() == max_lines {
-                let line = lines.last_mut().unwrap();
-                if used == width
-                    && let Some((last, _)) = line.grapheme_indices(true).next_back()
-                {
-                    line.truncate(last);
-                }
-                line.push('…');
-                break;
-            }
-            lines.push(String::new());
-            used = 0;
-        }
-        lines.last_mut().unwrap().push_str(grapheme);
-        used += size;
-    }
-    lines
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

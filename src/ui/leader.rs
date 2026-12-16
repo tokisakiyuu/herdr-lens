@@ -103,6 +103,23 @@ const TEXT_SELECTIONS: &[Binding] = &[
 
 const MARKDOWN: Binding = Binding::key('m', "Source / Rendered", KeyCode::Char('m'));
 
+#[derive(Default)]
+pub(super) struct MenuRows {
+    area: Rect,
+    keys: Vec<KeyCode>,
+}
+
+impl MenuRows {
+    pub fn click(&self, position: ratatui::layout::Position) -> Option<KeyCode> {
+        if !self.area.contains(position) {
+            return None;
+        }
+        self.keys
+            .get(usize::from(position.y - self.area.y))
+            .copied()
+    }
+}
+
 impl Context {
     fn bindings(self) -> impl Iterator<Item = &'static Binding> {
         let local = match self {
@@ -132,50 +149,54 @@ impl Context {
             .map(|binding| binding.action)
     }
 
-    pub fn click(self, rows: Rect, position: ratatui::layout::Position) -> Option<KeyCode> {
-        if !rows.contains(position) {
-            return None;
-        }
-        self.bindings()
-            .nth(usize::from(position.y - rows.y))
-            .map(|binding| KeyCode::Char(binding.key))
-    }
-
-    pub fn draw(self, frame: &mut Frame, queued: usize) -> Rect {
+    pub fn draw(self, frame: &mut Frame, queued: usize) -> MenuRows {
         let bounds = frame.area();
-        let lines: Vec<_> = self
-            .bindings()
-            .map(|binding| {
-                let sending = binding.key == 's' && queued > 0;
-                let label = if sending {
-                    format!("Send review ({queued}) & close").into()
-                } else {
-                    std::borrow::Cow::Borrowed(binding.label)
-                };
-                Line::from(vec![
-                    Span::styled(
-                        format!("{:<7}", binding.key),
-                        Style::new()
-                            .fg(if sending { theme::AMBER } else { theme::CYAN })
-                            .bold(),
-                    ),
-                    Span::styled(
-                        label,
-                        if sending {
-                            Style::new().fg(theme::AMBER)
-                        } else {
-                            Style::new()
-                        },
-                    ),
-                ])
-            })
-            .collect();
-        let width = (lines.iter().map(Line::width).max().unwrap_or_default() + 4)
-            .min(usize::from(bounds.width.saturating_sub(1))) as u16;
-        let height = (lines.len() as u16 + 2).min(bounds.height.saturating_sub(1));
-        if width < 5 || height < 3 {
-            return Rect::default();
+        let narrow = bounds.width < theme::NARROW_WIDTH;
+        let key_width = if narrow { 3 } else { 7 };
+        let available = if narrow {
+            bounds.width.saturating_sub(2)
+        } else {
+            bounds.width.saturating_sub(1)
+        };
+        let label_width = usize::from(available).saturating_sub(key_width + 4);
+        if label_width == 0 || bounds.height < 4 {
+            return MenuRows::default();
         }
+
+        let mut keys = Vec::new();
+        let mut lines = Vec::new();
+        for binding in self.bindings() {
+            let sending = binding.key == 's' && queued > 0;
+            let label = if sending {
+                format!("Send review ({queued}) & close").into()
+            } else {
+                std::borrow::Cow::Borrowed(binding.label)
+            };
+            let key_style = Style::new()
+                .fg(if sending { theme::AMBER } else { theme::CYAN })
+                .bold();
+            let label_style = if sending {
+                Style::new().fg(theme::AMBER)
+            } else {
+                Style::new()
+            };
+            let labels = if narrow {
+                theme::wrap_text(&label, label_width, usize::MAX)
+            } else {
+                vec![label.into_owned()]
+            };
+            for (index, row) in labels.into_iter().enumerate() {
+                let key = if index == 0 { binding.key } else { ' ' };
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{key:<key_width$}"), key_style),
+                    Span::styled(row, label_style),
+                ]));
+                keys.push(KeyCode::Char(binding.key));
+            }
+        }
+        let width = (lines.iter().map(Line::width).max().unwrap_or_default() + 4)
+            .min(usize::from(available)) as u16;
+        let height = (lines.len() as u16 + 2).min(bounds.height.saturating_sub(1));
         let area = Rect::new(
             bounds.right() - width - 1,
             bounds.bottom() - height - 1,
@@ -190,7 +211,9 @@ impl Context {
             .padding(Padding::horizontal(1));
         let rows = border.inner(area);
         frame.render_widget(Paragraph::new(lines).block(border), area);
-        // Accept clicks in the row padding as well as on its label.
-        Rect::new(area.x + 1, rows.y, area.width - 2, rows.height)
+        MenuRows {
+            area: Rect::new(area.x + 1, rows.y, area.width - 2, rows.height),
+            keys,
+        }
     }
 }

@@ -27,7 +27,12 @@ Mouse and touch via terminal mouse events work in the overlay. Click tabs
 or the `Space` / `?` controls, choose a Leader row, or click the Review count
 to insert queued feedback and close Rimuru. Click outside a menu to dismiss
 it, and wheel over help, reference and file lists, diffs, or previews to
-scroll. In Refs, tap a reference to select it, then tap it again or tap its
+scroll. Below 76 columns, Refs puts its drawer at the bottom and wraps long targets.
+Files and Git show one panel at a time. Tap a file or press `Enter` to open
+its preview, then press `Esc` to return to the list. `Space e` also returns
+to the Files tree, and `z` toggles the Git diff.
+
+In Refs, tap a reference to select it, then tap it again or tap its
 tooltip to open it. In Files, tap a directory to toggle it, tap a file to
 preview it, and tap the selected file to expand it. Click a preview row to
 move the cursor, drag across rows and release to queue a selection, or
