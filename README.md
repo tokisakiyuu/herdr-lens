@@ -121,8 +121,8 @@ Review this branch.
 [src/main.rs:52]
 ```
 
-Multiline blocks use Herdr's paste API and require a detected Agent with
-bracketed paste enabled. The pasted review is ready for you to send.
+Reviews use Herdr's paste API and require a detected Agent with bracketed
+paste enabled. Two trailing newlines leave room to add a note before sending.
 
 Text previews support UTF-8 files up to 4 MiB. Image previews support PNG,
 JPEG, GIF, WebP, BMP, and ICO up to 32 MiB and 16 megapixels. Animated images

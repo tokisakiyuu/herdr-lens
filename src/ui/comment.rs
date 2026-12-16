@@ -1,9 +1,7 @@
 use std::{
-    ffi::OsStr,
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
     path::Path,
-    process::Command,
     time::Duration,
 };
 
@@ -236,26 +234,12 @@ pub(super) fn format_review_item(
     }
 }
 
-pub(super) fn send_to_pane(binary: &OsStr, pane: &str, text: &str) -> Result<()> {
-    if text.contains('\n') {
-        let socket = std::env::var_os("HERDR_SOCKET_PATH")
-            .ok_or("Herdr socket is required to paste multiple lines.")?;
-        return paste_to_agent(pane, text, |method, params| {
-            request(Path::new(&socket), method, params)
-        });
-    }
-    let output = Command::new(binary)
-        .args(["pane", "send-text", pane, text])
-        .output()?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let error = String::from_utf8_lossy(&output.stderr);
-    if error.trim().is_empty() {
-        Err(format!("herdr pane send-text exited with {}", output.status).into())
-    } else {
-        Err(error.trim().to_owned().into())
-    }
+pub(super) fn send_to_pane(pane: &str, text: &str) -> Result<()> {
+    let socket = std::env::var_os("HERDR_SOCKET_PATH")
+        .ok_or("Herdr socket is required to paste the review.")?;
+    paste_to_agent(pane, text, |method, params| {
+        request(Path::new(&socket), method, params)
+    })
 }
 
 fn paste_to_agent(
@@ -370,7 +354,7 @@ mod tests {
     #[test]
     fn pastes_exact_payload_to_the_detected_agent_without_sending_keys() {
         let mut methods = Vec::new();
-        paste_to_agent("w1:p1", "[file]\ncomment", |method, params| {
+        paste_to_agent("w1:p1", "[file]\n\n", |method, params| {
             assert_eq!(params["pane_id"], "w1:p1");
             methods.push(method.to_owned());
             if method == "pane.get" {
@@ -378,7 +362,7 @@ mod tests {
             } else {
                 assert_eq!(
                     params,
-                    serde_json::json!({ "pane_id": "w1:p1", "text": "[file]\ncomment" })
+                    serde_json::json!({ "pane_id": "w1:p1", "text": "[file]\n\n" })
                 );
                 Ok(serde_json::json!({ "type": "ok" }))
             }

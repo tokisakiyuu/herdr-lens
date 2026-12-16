@@ -118,7 +118,7 @@ impl App {
     fn handle_key_with(
         &mut self,
         key: KeyEvent,
-        send: impl FnOnce(&std::ffi::OsStr, &str, &str) -> crate::Result<()>,
+        send: impl FnOnce(&str, &str) -> crate::Result<()>,
     ) -> bool {
         if matches!(self.tab, Tab::Files) && self.files.as_ref().is_some_and(Files::editing_search)
         {
@@ -167,7 +167,7 @@ impl App {
                     && key.modifiers.contains(KeyModifiers::CONTROL)));
         if send_review {
             self.help = None;
-            let text = self
+            let mut text = self
                 .files
                 .as_mut()
                 .map_or_else(String::new, |files| files.review_text(base));
@@ -177,7 +177,8 @@ impl App {
                         .into(),
                 );
             } else {
-                match send(&self.overlay.binary, &context.pane_id, &text) {
+                text.push_str("\n\n");
+                match send(&context.pane_id, &text) {
                     Ok(()) => return false,
                     Err(error) => self.status = Some(format!("Could not insert review: {error}")),
                 }
@@ -699,10 +700,11 @@ mod tests {
         for ch in text.chars() {
             press(app, KeyCode::Char(ch));
         }
-        assert!(app.handle_key_with(
-            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-            |_, _, _| { panic!("saving a comment must not contact the agent") }
-        ));
+        assert!(
+            app.handle_key_with(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), |_, _| {
+                panic!("saving a comment must not contact the agent")
+            })
+        );
     }
 
     fn send_key(ch: char, modifiers: KeyModifiers) -> KeyEvent {
@@ -794,7 +796,7 @@ mod tests {
         {
             for expected in [previous + 1, previous] {
                 assert!(
-                    app.handle_key_with(send_key('a', KeyModifiers::NONE), |_, _, _| {
+                    app.handle_key_with(send_key('a', KeyModifiers::NONE), |_, _| {
                         panic!("toggling a file reference must stay local")
                     })
                 );
@@ -805,7 +807,7 @@ mod tests {
             let label = format!("Comment · [{file}]");
             assert!(editing.find(&label).unwrap() < editing.find(content).unwrap());
             assert!(
-                app.handle_key_with(send_key('s', KeyModifiers::CONTROL), |_, _, _| {
+                app.handle_key_with(send_key('s', KeyModifiers::CONTROL), |_, _| {
                     panic!("comment input owns Ctrl+s")
                 })
             );
@@ -838,7 +840,7 @@ mod tests {
         app.overlay.capture.context.pane_id = "w3:p7".into();
 
         assert!(
-            app.handle_key_with(send_key('S', KeyModifiers::SHIFT), |_, _, _| {
+            app.handle_key_with(send_key('S', KeyModifiers::SHIFT), |_, _| {
                 panic!("nothing is queued")
             })
         );
@@ -873,7 +875,7 @@ mod tests {
 
         press(&mut app, KeyCode::Char('/'));
         assert!(
-            app.handle_key_with(send_key('S', KeyModifiers::SHIFT), |_, _, _| {
+            app.handle_key_with(send_key('S', KeyModifiers::SHIFT), |_, _| {
                 panic!("search owns Shift+S")
             })
         );
@@ -881,10 +883,10 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Char('1'));
 
-        let expected = "[a.rs]\n[z.rs]\nwhole file\n[z.rs:2-3]\nfirst range\n[z.rs:4-5]\nsecond range\n[z.rs:6]";
+        let expected = "[a.rs]\n[z.rs]\nwhole file\n[z.rs:2-3]\nfirst range\n[z.rs:4-5]\nsecond range\n[z.rs:6]\n\n";
         let mut attempts = 0;
         assert!(
-            app.handle_key_with(send_key('S', KeyModifiers::SHIFT), |_, pane, text| {
+            app.handle_key_with(send_key('S', KeyModifiers::SHIFT), |pane, text| {
                 assert_eq!(pane, "w3:p7");
                 assert_eq!(text, expected);
                 attempts += 1;
@@ -894,7 +896,7 @@ mod tests {
         assert!(screen(&mut app).contains("Could not insert review: test failure"));
         assert_eq!(app.files.as_ref().unwrap().queued_count(), 5);
         assert!(
-            !app.handle_key_with(send_key('s', KeyModifiers::CONTROL), |_, pane, text| {
+            !app.handle_key_with(send_key('s', KeyModifiers::CONTROL), |pane, text| {
                 assert_eq!(pane, "w3:p7");
                 assert_eq!(text, expected);
                 attempts += 1;
@@ -1058,15 +1060,36 @@ mod tests {
         assert!(screen(&mut app).contains("Send review (1)"));
         let mut calls = 0;
         assert!(
-            !app.handle_key_with(send_key('s', KeyModifiers::NONE), |_, pane, text| {
+            !app.handle_key_with(send_key('s', KeyModifiers::NONE), |pane, text| {
                 calls += 1;
                 assert_eq!(pane, "w3:p7");
-                assert_eq!(text, "[code.rs]\nreview this");
+                assert_eq!(text, "[code.rs]\nreview this\n\n");
                 Ok(())
             })
         );
         assert_eq!(calls, 1);
         assert!(!app.leader_open);
+    }
+
+    #[test]
+    fn sends_one_file_reference_with_exactly_two_trailing_newlines() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("code.rs"), "code").unwrap();
+        let mut app = refs_app("", root.path());
+        app.overlay.capture.context.pane_id = "w3:p7".into();
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('a'));
+
+        let mut sent = false;
+        assert!(
+            !app.handle_key_with(send_key('S', KeyModifiers::SHIFT), |pane, text| {
+                assert_eq!(pane, "w3:p7");
+                assert_eq!(text.as_bytes(), b"[code.rs]\n\n");
+                sent = true;
+                Ok(())
+            })
+        );
+        assert!(sent);
     }
 
     #[test]
