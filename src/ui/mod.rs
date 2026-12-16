@@ -1,3 +1,4 @@
+mod files;
 mod preview;
 mod references;
 
@@ -6,7 +7,7 @@ use std::io;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
     DefaultTerminal, Frame,
-    layout::{Constraint, Layout},
+    layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Paragraph, Tabs},
@@ -14,9 +15,13 @@ use ratatui::{
 
 use crate::{Overlay, PaneCapture};
 
-use self::references::References;
+use self::{
+    files::Files,
+    preview::{KittyOutput, Picture},
+    references::References,
+};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Refs,
     Git,
@@ -27,6 +32,7 @@ pub struct App {
     overlay: Overlay,
     tab: Tab,
     refs: References,
+    files: Option<Files>,
     status: Option<String>,
 }
 
@@ -37,36 +43,95 @@ impl App {
             overlay,
             tab: Tab::Refs,
             refs,
+            files: None,
             status: None,
         }
     }
 
     pub fn run(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
+        let mut graphics = KittyOutput::new(io::stdout());
+        let result = self.run_loop(terminal, &mut graphics);
+        let cleanup = graphics.clear();
+        result.and(cleanup)
+    }
+
+    fn run_loop(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        graphics: &mut KittyOutput<io::Stdout>,
+    ) -> io::Result<()> {
         loop {
-            terminal.draw(|frame| self.draw(frame))?;
-            let Event::Key(key) = event::read()? else {
-                continue;
+            let mut image_area = None;
+            terminal.draw(|frame| image_area = self.draw(frame))?;
+            let picture = image_area.and_then(|area| self.picture().map(|picture| (picture, area)));
+            graphics.show(picture)?;
+
+            let key = match event::read()? {
+                Event::Resize(..) => {
+                    graphics.resize()?;
+                    continue;
+                }
+                Event::Key(key) if key.kind != KeyEventKind::Release => key,
+                _ => continue,
             };
-            if key.kind == KeyEventKind::Release {
+            if matches!(self.tab, Tab::Files)
+                && self.files.as_ref().is_some_and(Files::editing_search)
+            {
+                self.files.as_mut().unwrap().handle_key(key);
                 continue;
             }
-            if self.refs.handle_preview(key.code) {
+            let requested_tab = match key.code {
+                KeyCode::Char('1') => Some(Tab::Refs),
+                KeyCode::Char('2') => Some(Tab::Git),
+                KeyCode::Char('3') => Some(Tab::Files),
+                _ => None,
+            };
+            if let Some(tab) = requested_tab {
+                self.switch_tab(tab);
+                continue;
+            }
+            if matches!(self.tab, Tab::Refs) && self.refs.handle_preview(key) {
                 continue;
             }
             self.status = None;
+            if matches!(self.tab, Tab::Files) && self.files.as_mut().unwrap().handle_key(key) {
+                continue;
+            }
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => return Ok(()),
-                KeyCode::Char('1') => self.tab = Tab::Refs,
-                KeyCode::Char('2') => self.tab = Tab::Git,
-                KeyCode::Char('3') => self.tab = Tab::Files,
                 KeyCode::Char('r') if key.kind == KeyEventKind::Press => self.refresh(),
                 _ if matches!(self.tab, Tab::Refs) => {
                     self.status = self
                         .refs
-                        .handle_key(key, self.overlay.capture.snapshot.size())
+                        .handle_key(key, self.overlay.capture.snapshot.size());
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn switch_tab(&mut self, tab: Tab) {
+        if tab == self.tab {
+            return;
+        }
+        self.refs.close_preview();
+        if let Some(files) = &mut self.files {
+            files.leave();
+        }
+        if matches!(tab, Tab::Files) && self.files.is_none() {
+            let mut files = Files::new(&self.overlay.capture.context);
+            files.refresh();
+            self.files = Some(files);
+        }
+        self.status = None;
+        self.tab = tab;
+    }
+
+    fn picture(&self) -> Option<&Picture> {
+        match self.tab {
+            Tab::Refs => self.refs.picture(),
+            Tab::Files => self.files.as_ref().and_then(Files::picture),
+            Tab::Git => None,
         }
     }
 
@@ -78,6 +143,9 @@ impl App {
         ) {
             Ok(capture) => {
                 self.refs.refresh(&capture);
+                if let Some(files) = &mut self.files {
+                    files.set_context(&capture.context);
+                }
                 self.overlay.capture = capture;
                 self.status = Some("Refreshed source pane.".into());
             }
@@ -85,7 +153,7 @@ impl App {
         }
     }
 
-    fn draw(&mut self, frame: &mut Frame) {
+    fn draw(&mut self, frame: &mut Frame) -> Option<Rect> {
         let [session, tabs, body, status, keys] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
@@ -126,35 +194,34 @@ impl App {
             tabs,
         );
 
-        let hint = match self.tab {
+        let (hint, message, image_area) = match self.tab {
             Tab::Refs => {
                 self.refs.draw(frame, body, &self.overlay.capture);
-                self.refs.hint()
+                (
+                    self.refs.hint(),
+                    self.refs.selection_message(),
+                    self.refs.draw_preview(frame, body),
+                )
             }
-            Tab::Git | Tab::Files => {
-                let (title, message) = match self.tab {
-                    Tab::Git => ("Git", "Git tools arrive in Milestone 2."),
-                    _ => ("Files", "File browsing arrives in Milestone 2."),
-                };
+            Tab::Files => {
+                let files = self.files.as_mut().unwrap();
+                let image_area = files.draw(frame, body);
+                (files.hint(), files.status().map(str::to_owned), image_area)
+            }
+            Tab::Git => {
                 frame.render_widget(
-                    Paragraph::new(message).block(Block::bordered().title(title)),
+                    Paragraph::new("Git tools are planned for a later milestone.")
+                        .block(Block::bordered().title("Git")),
                     body,
                 );
-                "r refresh  ·  q/Esc close"
+                ("q/Esc close".into(), None, None)
             }
         };
-        let message = self.status.clone().or_else(|| {
-            if matches!(self.tab, Tab::Refs) {
-                self.refs.selection_message()
-            } else {
-                None
-            }
-        });
-        if let Some(message) = message {
-            frame.render_widget(Line::raw(display_text(&message)), status);
+        if let Some(message) = self.status.as_ref().or(message.as_ref()) {
+            frame.render_widget(Line::raw(display_text(message)), status);
         }
         frame.render_widget(Line::styled(hint, Style::new().fg(Color::Gray)), keys);
-        self.refs.draw_preview(frame, body);
+        image_area
     }
 }
 

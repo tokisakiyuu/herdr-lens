@@ -20,7 +20,10 @@ use crate::{
     snapshot::Snapshot,
 };
 
-use super::{display_text, preview::Preview};
+use super::{
+    display_text,
+    preview::{Picture, Preview, SCROLL_KEYS},
+};
 
 pub struct References {
     occurrences: Vec<Reference>,
@@ -87,28 +90,36 @@ impl References {
         *self = next;
     }
 
-    pub fn handle_preview(&mut self, key: KeyCode) -> bool {
+    pub fn handle_preview(&mut self, key: KeyEvent) -> bool {
         let Some(preview) = self.preview.as_mut() else {
             return false;
         };
-        match key {
+        match key.code {
             KeyCode::Esc | KeyCode::Char('q') => self.preview = None,
             _ => preview.handle_key(key),
         }
         true
     }
 
-    pub fn draw_preview(&self, frame: &mut Frame, area: Rect) {
-        if let Some(preview) = &self.preview {
-            preview.draw(frame, area);
-        }
+    pub fn close_preview(&mut self) {
+        self.preview = None;
     }
 
-    pub fn hint(&self) -> &'static str {
+    pub fn picture(&self) -> Option<&Picture> {
+        self.preview.as_ref().and_then(Preview::picture)
+    }
+
+    pub fn draw_preview(&mut self, frame: &mut Frame, area: Rect) -> Option<Rect> {
+        self.preview
+            .as_mut()
+            .and_then(|preview| preview.draw_popup(frame, area))
+    }
+
+    pub fn hint(&self) -> String {
         if self.preview.is_some() {
-            return "hjkl/↑↓←→ scroll  ·  q/Esc back";
+            return format!("{SCROLL_KEYS} · q/Esc back");
         }
-        "Tab/⇧Tab jump · f focus · v list · hjkl move · y copy · ↵ open · r refresh · q quit"
+        "Tab/⇧Tab jump · f focus · v list · hjkl move · y copy · ↵ open · r refresh · q quit".into()
     }
 
     pub fn selection_message(&self) -> Option<String> {
@@ -167,7 +178,7 @@ impl References {
                     }
                     Target::File { path, row, col } => match Preview::open(&path, row, col) {
                         Ok(preview) => self.preview = Some(preview),
-                        Err(error) => return Some(format!("{}: {error}", path.display())),
+                        Err(error) => return Some(format!("{error} · {}", path.display())),
                     },
                 }
             }
