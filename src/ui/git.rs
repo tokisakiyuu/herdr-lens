@@ -4,9 +4,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::Style,
     text::{Line, Span},
-    widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{List, ListItem, ListState, Paragraph, Wrap},
 };
 
 use crate::{
@@ -18,6 +18,7 @@ use crate::{
 use super::{
     display_text,
     preview::{Picture, Preview, SCROLL_KEYS},
+    theme,
 };
 
 enum Detail {
@@ -249,12 +250,8 @@ impl GitView {
             } else {
                 "Working tree clean".into()
             };
-            frame.render_widget(
-                Paragraph::new(message)
-                    .wrap(Wrap { trim: true })
-                    .block(Block::bordered().title("Git")),
-                area,
-            );
+            let body = theme::section(frame, area, "Git", theme::BASE);
+            frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: true }), body);
             return None;
         }
         let detail = if self.fullscreen {
@@ -276,6 +273,7 @@ impl GitView {
     }
 
     fn draw_list(&mut self, frame: &mut Frame, area: Rect) {
+        let area = theme::section(frame, area, "Changes", theme::PANEL);
         let mut items = Vec::with_capacity(self.changes.len() + 3);
         let mut group = None;
         for change in &self.changes {
@@ -287,22 +285,22 @@ impl GitView {
                 };
                 items.push(ListItem::new(Line::styled(
                     title,
-                    Style::new().fg(Color::Cyan).bold(),
+                    Style::new().fg(theme::CYAN).bold(),
                 )));
                 group = Some(change.group);
             }
             let stats = match change.stats {
                 Stats::Lines { added, removed } => vec![
-                    Span::styled(format!(" +{added}"), Style::new().fg(Color::Green)),
-                    Span::styled(format!("/-{removed} "), Style::new().fg(Color::Red)),
+                    Span::styled(format!(" +{added}"), Style::new().fg(theme::GREEN)),
+                    Span::styled(format!("/-{removed} "), Style::new().fg(theme::RED)),
                 ],
-                Stats::Binary => vec![Span::styled(" bin ", Style::new().fg(Color::Gray))],
+                Stats::Binary => vec![Span::styled(" bin ", Style::new().fg(theme::MUTED))],
                 Stats::Unknown => vec![Span::raw(" ")],
             };
             let badge = match change.group {
-                Group::Staged => Color::Green,
-                Group::Unstaged => Color::Yellow,
-                Group::Untracked => Color::Cyan,
+                Group::Staged => theme::GREEN,
+                Group::Unstaged => theme::AMBER,
+                Group::Untracked => theme::CYAN,
             };
             let mut spans = vec![Span::styled(
                 change.badge.to_string(),
@@ -319,13 +317,8 @@ impl GitView {
         }
         frame.render_stateful_widget(
             List::new(items)
-                .block(
-                    Block::bordered()
-                        .title("Changes")
-                        .border_style(Style::new().fg(Color::Cyan)),
-                )
-                .highlight_symbol("› ")
-                .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+                .highlight_symbol("▎ ")
+                .highlight_style(theme::SELECTION),
             area,
             &mut self.list,
         );
@@ -339,28 +332,18 @@ impl GitView {
             .selected()
             .map(|change| display_text(&change.path.to_string_lossy()))
             .unwrap_or_else(|| "Diff".into());
-        let border = if self.fullscreen {
-            Color::Cyan
-        } else {
-            Color::DarkGray
-        };
-        let block = Block::bordered()
-            .title(title)
-            .border_style(Style::new().fg(border));
         match &mut self.detail {
             Some(Detail::Image(preview)) => preview.draw(frame, area, self.fullscreen),
             Some(Detail::Patch(diff)) => {
-                let inner = block.inner(area);
-                frame.render_widget(block, area);
-                self.scroll.draw(frame, inner, diff);
+                let body = theme::section(frame, area, &title, theme::BASE);
+                self.scroll.draw(frame, body, diff);
                 None
             }
             Some(Detail::Message(message)) => {
+                let body = theme::section(frame, area, &title, theme::BASE);
                 frame.render_widget(
-                    Paragraph::new(display_text(message))
-                        .wrap(Wrap { trim: true })
-                        .block(block),
-                    area,
+                    Paragraph::new(display_text(message)).wrap(Wrap { trim: true }),
+                    body,
                 );
                 None
             }
@@ -436,11 +419,11 @@ impl DiffScroll {
         let mut lines = Vec::new();
         for line in diff.lines.iter().skip(self.top).take(self.page) {
             let color = match line.kind {
-                LineKind::Added => Color::Green,
-                LineKind::Removed => Color::Red,
-                LineKind::Hunk => Color::Cyan,
-                LineKind::Metadata => Color::Gray,
-                LineKind::Context => Color::Reset,
+                LineKind::Added => theme::GREEN,
+                LineKind::Removed => theme::RED,
+                LineKind::Hunk => theme::CYAN,
+                LineKind::Metadata => theme::MUTED,
+                LineKind::Context => theme::TEXT,
             };
             let number = |value: Option<usize>| value.map(|n| n.to_string()).unwrap_or_default();
             numbers.push(Line::styled(
@@ -449,7 +432,7 @@ impl DiffScroll {
                     number(line.old),
                     number(line.new)
                 ),
-                Style::new().fg(Color::Gray),
+                Style::new().fg(theme::MUTED),
             ));
             let text = display_text(&line.text.trim_end_matches('\r').replace('\t', "    "));
             lines.push(Line::styled(text, Style::new().fg(color)));
@@ -582,7 +565,7 @@ mod tests {
                 .buffer()
                 .content()
                 .iter()
-                .any(|cell| cell.symbol() == "+" && cell.fg == Color::Green)
+                .any(|cell| cell.symbol() == "+" && cell.fg == theme::GREEN)
         );
         assert!(
             terminal
@@ -590,7 +573,7 @@ mod tests {
                 .buffer()
                 .content()
                 .iter()
-                .any(|cell| cell.symbol() == "-" && cell.fg == Color::Red)
+                .any(|cell| cell.symbol() == "-" && cell.fg == theme::RED)
         );
         assert!(
             terminal
@@ -598,7 +581,7 @@ mod tests {
                 .buffer()
                 .content()
                 .iter()
-                .any(|cell| cell.symbol() == "@" && cell.fg == Color::Cyan)
+                .any(|cell| cell.symbol() == "@" && cell.fg == theme::CYAN)
         );
         assert!(screen(&terminal, "2 +fn first() {}"));
 

@@ -7,7 +7,10 @@ Press `?` to open keyboard help and `?`, `Esc`, or `q` to close it. While
 editing a Files search, `?` is part of the query.
 
 In Refs, cyan marks URLs and OSC 8 hyperlinks, yellow marks file locations,
-and green marks existing files. Relative paths resolve against the pane's
+and green marks existing files. The snapshot keeps its original terminal
+coordinates and ANSI colors, with a floating status badge and target tooltip.
+Press `v` to open the reference drawer over the right side of the snapshot.
+Relative paths resolve against the pane's
 working directory, then its Git root. The list groups and deduplicates targets.
 File targets copy as resolved paths with an optional `:row:col` suffix.
 
@@ -54,6 +57,9 @@ Text previews support UTF-8 files up to 4 MiB. Image previews support PNG,
 JPEG, GIF, WebP, BMP, and ICO up to 32 MiB and 16 megapixels. Animated images
 show the first frame. Image display requires a Kitty graphics-compatible
 client and Herdr's `terminal.kitty_graphics` setting enabled.
+
+Rimuru draws its interface without borders. Herdr controls the outer pane
+frame through `ui.pane_outer_borders` in its configuration.
 
 ## Run in Herdr
 

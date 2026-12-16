@@ -10,10 +10,9 @@ use std::{
 use crossterm::event::KeyEvent;
 use ratatui::{
     Frame,
-    layout::{Constraint, Flex, Layout, Rect},
-    style::{Color, Style},
+    layout::{Constraint, Layout, Rect},
+    style::Style,
     text::Line,
-    widgets::{Block, Clear},
 };
 
 use crate::{
@@ -22,7 +21,7 @@ use crate::{
 };
 
 use self::text::TextPreview;
-use super::display_text;
+use super::{display_text, theme};
 
 pub(super) use self::kitty::{KittyOutput, Picture};
 
@@ -105,15 +104,15 @@ impl Preview {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool) -> Option<Rect> {
-        let block = Block::bordered()
-            .title(self.title.as_str())
-            .border_style(Style::new().fg(if focused {
-                Color::Cyan
-            } else {
-                Color::DarkGray
-            }));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
+        let inner = if focused {
+            theme::card(
+                frame,
+                area,
+                Line::styled(self.title.as_str(), Style::new().fg(theme::CYAN).bold()),
+            )
+        } else {
+            theme::section(frame, area, &self.title, theme::BASE)
+        };
         if inner.is_empty() {
             return None;
         }
@@ -135,13 +134,11 @@ impl Preview {
         if area.width < 6 || area.height < 3 {
             return None;
         }
-        let [area] = Layout::horizontal([Constraint::Percentage(90)])
-            .flex(Flex::Center)
-            .areas(area);
-        let [area] = Layout::vertical([Constraint::Percentage(90)])
-            .flex(Flex::Center)
-            .areas(area);
-        frame.render_widget(Clear, area);
+        let area = theme::centered(
+            area,
+            area.width.saturating_sub(area.width / 10),
+            area.height.saturating_sub(area.height / 10),
+        );
         self.draw(frame, area, true)
     }
 }

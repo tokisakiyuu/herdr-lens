@@ -16,6 +16,8 @@ use syntect::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use super::super::theme;
+
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
 static THEME: LazyLock<Theme> = LazyLock::new(|| {
     ThemeSet::load_defaults()
@@ -202,14 +204,14 @@ impl TextPreview {
         for index in self.vertical..end {
             let selected = Some(index) == self.target_row;
             let row_style = if selected {
-                Style::new().bg(Color::DarkGray)
+                theme::SELECTION
             } else {
                 Style::new()
             };
             let label = format!("{:>digits$}  ", index + 1);
             labels.push(Line::styled(
                 label,
-                row_style.fg(if selected { Color::Yellow } else { Color::Gray }),
+                row_style.fg(if selected { theme::AMBER } else { theme::MUTED }),
             ));
             let text = self.raw_line(index).trim_end_matches(['\n', '\r']);
             let styles = self
@@ -257,7 +259,7 @@ fn render_line<'a>(
     row_style: Style,
 ) -> Line<'a> {
     let mut spans = Vec::new();
-    let target_style = Style::new().fg(Color::Black).bg(Color::Yellow).bold();
+    let target_style = Style::new().fg(theme::BASE).bg(theme::AMBER).bold();
     if let Some(target) = target {
         append_range(&mut spans, text, styles, 0..target.start);
         let symbol = if target.is_empty() {
@@ -330,7 +332,7 @@ mod tests {
             buffer
                 .content()
                 .iter()
-                .any(|cell| cell.symbol() == "b" && cell.bg == Color::Yellow)
+                .any(|cell| cell.symbol() == "b" && cell.bg == theme::AMBER)
         );
         assert_eq!(buffer[(0, 1)].symbol(), "2");
     }

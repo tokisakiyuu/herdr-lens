@@ -8,9 +8,8 @@ use ignore::WalkBuilder;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
     text::Line,
-    widgets::{Block, List, ListState, Paragraph},
+    widgets::{List, ListState, Paragraph},
 };
 
 use crate::{context::SessionContext, copy_target};
@@ -18,6 +17,7 @@ use crate::{context::SessionContext, copy_target};
 use super::{
     display_text,
     preview::{Picture, Preview, SCROLL_KEYS},
+    theme,
 };
 
 struct FileEntry {
@@ -317,11 +317,8 @@ impl Files {
         } else {
             String::new()
         };
-        let block = Block::bordered()
-            .title(format!("Files ({count}){visibility}{scan}"))
-            .border_style(Style::new().fg(Color::Cyan));
-        let inner = block.inner(list);
-        frame.render_widget(block, list);
+        let title = format!("Files ({count}){visibility}{scan}");
+        let inner = theme::section(frame, list, &title, theme::PANEL);
 
         let search_rows = u16::from(self.editing_search() || !self.query.is_empty());
         let [search, items] =
@@ -360,8 +357,8 @@ impl Files {
                 let mut state = ListState::default().with_selected(Some(selected - offset));
                 frame.render_stateful_widget(
                     List::new(files)
-                        .highlight_symbol("› ")
-                        .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+                        .highlight_symbol("▎ ")
+                        .highlight_style(theme::SELECTION),
                     items,
                     &mut state,
                 );
@@ -382,11 +379,10 @@ impl Files {
             .preview_error
             .as_deref()
             .unwrap_or("Select a file to preview.");
+        let body = theme::section(frame, area, "Preview", theme::BASE);
         frame.render_widget(
-            Paragraph::new(display_text(text))
-                .wrap(ratatui::widgets::Wrap { trim: true })
-                .block(Block::bordered().title("Preview")),
-            area,
+            Paragraph::new(display_text(text)).wrap(ratatui::widgets::Wrap { trim: true }),
+            body,
         );
         None
     }

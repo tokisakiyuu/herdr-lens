@@ -7,11 +7,12 @@ use std::{
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Position, Rect},
+    layout::{Position, Rect},
     style::{Color, Modifier, Style},
-    text::Line,
-    widgets::{Block, List, ListItem, ListState},
+    text::{Line, Span},
+    widgets::{List, ListItem, ListState},
 };
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
@@ -22,7 +23,8 @@ use crate::{
 
 use super::{
     display_text,
-    preview::{Picture, Preview, SCROLL_KEYS},
+    preview::{Picture, Preview},
+    theme,
 };
 
 pub struct References {
@@ -30,7 +32,6 @@ pub struct References {
     entries: Vec<(usize, usize)>,
     list: ListState,
     cursor: Position,
-    origin: Position,
     show_list: bool,
     list_focused: bool,
     preview: Option<Preview>,
@@ -64,8 +65,7 @@ impl References {
             entries,
             list: ListState::default(),
             cursor: Position::ORIGIN,
-            origin: Position::ORIGIN,
-            show_list: true,
+            show_list: false,
             list_focused: false,
             preview: None,
         };
@@ -115,21 +115,8 @@ impl References {
             .and_then(|preview| preview.draw_popup(frame, area))
     }
 
-    pub fn hint(&self) -> String {
-        if self.preview.is_some() {
-            return format!("{SCROLL_KEYS} · q/Esc back");
-        }
-        "Tab/⇧Tab jump · f focus · v list · hjkl move · y copy · ↵ open · r refresh · q quit".into()
-    }
-
-    pub fn selection_message(&self) -> Option<String> {
-        self.current()
-            .map(|reference| reference.target.to_string())
-            .or_else(|| {
-                self.occurrences
-                    .is_empty()
-                    .then(|| "No references in the visible snapshot.".into())
-            })
+    pub fn cursor(&self) -> Position {
+        self.cursor
     }
 
     pub fn handle_key(&mut self, key: KeyEvent, size: (u16, u16)) -> Option<String> {
@@ -275,49 +262,37 @@ impl References {
         self.jump_to(self.entries[index].0);
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect, capture: &PaneCapture) {
-        let snapshot = &capture.snapshot;
-        let base = capture
-            .context
-            .working_dir()
-            .or(capture.context.git_root.as_deref());
-        if self.show_list && area.width >= 32 {
-            let [left, right] =
-                Layout::horizontal([Constraint::Min(14), Constraint::Percentage(38)]).areas(area);
-            self.draw_snapshot(frame, left, snapshot);
-            self.draw_list(frame, right, base);
-        } else if self.show_list && self.list_focused {
-            self.draw_list(frame, area, base);
-        } else {
-            self.draw_snapshot(frame, area, snapshot);
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, capture: &PaneCapture, hud_y: u16) {
+        self.draw_snapshot(frame, area, &capture.snapshot);
+        let mut tooltip_area = area;
+        if self.show_list && !area.is_empty() {
+            let width = ((u32::from(area.width) * 2 / 5) as u16)
+                .max(22)
+                .min(area.width);
+            let top = area.y + u16::from(hud_y == area.y);
+            let bottom = area.bottom() - u16::from(hud_y != area.y);
+            let drawer = Rect::new(area.right() - width, top, width, bottom.saturating_sub(top));
+            let base = capture
+                .context
+                .working_dir()
+                .or(capture.context.git_root.as_deref());
+            self.draw_list(frame, drawer, base);
+            if drawer.x.saturating_sub(area.x) >= 18 {
+                tooltip_area.width = drawer.x - area.x;
+            }
         }
+        self.draw_tooltip(frame, tooltip_area, hud_y);
     }
 
-    fn draw_snapshot(&mut self, frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
-        let block = pane_border("Snapshot", !self.list_focused || !self.show_list);
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        if inner.is_empty() {
-            return;
-        }
-        self.origin.x = self
-            .origin
-            .x
-            .min(self.cursor.x)
-            .max(self.cursor.x.saturating_sub(inner.width - 1));
-        self.origin.y = self
-            .origin
-            .y
-            .min(self.cursor.y)
-            .max(self.cursor.y.saturating_sub(inner.height - 1));
+    fn draw_snapshot(&self, frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
         let (width, height) = snapshot.size();
+        let selected = self.current();
         let mut references = self.occurrences.iter().peekable();
         let buffer = frame.buffer_mut();
-        for y in 0..inner.height.min(height - self.origin.y) {
-            for x in 0..inner.width.min(width - self.origin.x) {
-                let (source_x, source_y) = (self.origin.x + x, self.origin.y + y);
-                let cell = snapshot.cell(source_x, source_y);
-                if cell.continuation && x != 0 {
+        for y in 0..area.height.min(height) {
+            for x in 0..area.width.min(width) {
+                let cell = snapshot.cell(x, y);
+                if cell.continuation {
                     continue;
                 }
                 let symbol = if cell.text.is_empty() {
@@ -326,33 +301,109 @@ impl References {
                     &cell.text
                 };
                 let size = symbol.width() as u16;
-                if size > inner.width - x {
+                if size > area.width - x {
                     continue;
                 }
-                while references.peek().is_some_and(|reference| {
-                    (reference.y, reference.columns.end) <= (source_y, source_x)
-                }) {
+                while references
+                    .peek()
+                    .is_some_and(|reference| (reference.y, reference.columns.end) <= (y, x))
+                {
                     references.next();
                 }
-                let mut style = references
+                let original = snapshot.style(cell);
+                let reference = references
                     .peek()
-                    .filter(|reference| {
-                        reference.y == source_y && reference.columns.contains(&source_x)
-                    })
-                    .map(|reference| reference_style(reference.target.kind()))
-                    .unwrap_or_default();
-                if self.cursor.y == source_y && (source_x..source_x + size).contains(&self.cursor.x)
-                {
-                    style = style.add_modifier(Modifier::REVERSED);
-                }
-                buffer[(inner.x + x, inner.y + y)]
+                    .filter(|reference| reference.y == y && reference.columns.contains(&x));
+                let style = if let Some(reference) = reference {
+                    let background =
+                        if selected.is_some_and(|selected| std::ptr::eq(selected, *reference)) {
+                            theme::SELECTED
+                        } else {
+                            theme::BASE
+                        };
+                    original
+                        .fg(reference_color(reference.target.kind()))
+                        .bg(background)
+                        .remove_modifier(Modifier::DIM | Modifier::REVERSED | Modifier::HIDDEN)
+                        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+                } else if self.cursor.y == y && (x..x + size).contains(&self.cursor.x) {
+                    original
+                        .bg(theme::SELECTED)
+                        .remove_modifier(Modifier::REVERSED)
+                } else {
+                    original.add_modifier(Modifier::DIM)
+                };
+                buffer[(area.x + x, area.y + y)]
                     .set_symbol(symbol)
                     .set_style(style);
             }
         }
     }
 
+    fn draw_tooltip(&self, frame: &mut Frame, area: Rect, hud_y: u16) {
+        let Some(reference) = self.current() else {
+            return;
+        };
+        if area.width < 5 || area.height < 3 {
+            return;
+        }
+        let first = area.y + u16::from(hud_y == area.y);
+        let last = area.bottom() - u16::from(hud_y != area.y);
+        let anchor = (area.y + reference.y.min(area.height - 1)).clamp(first, last - 1);
+        let room_above = anchor - first;
+        let room_below = last - anchor - 1;
+        let room = room_above.max(room_below);
+        if room == 0 {
+            return;
+        }
+        let target = display_text(&reference.target.to_string());
+        let hint = "Enter open · y copy";
+        let width = (target.width().max(hint.width()) + 3)
+            .min(usize::from(area.width))
+            .min(76);
+        let mut lines = wrap_target(
+            &target,
+            width - 3,
+            usize::from(room.saturating_sub(1).max(1)),
+        );
+        let show_hint = room > 1;
+        let height = lines.len() as u16 + u16::from(show_hint);
+        let x =
+            (area.x + reference.columns.start.min(area.width - 1)).min(area.right() - width as u16);
+        let y = if room_below >= height {
+            anchor + 1
+        } else {
+            anchor - height
+        };
+        let bubble = Rect::new(x, y, width as u16, height);
+        theme::paint(frame, bubble, theme::PANEL);
+        if show_hint {
+            lines.push(hint.to_owned());
+        }
+        let accent = Style::new().fg(reference_color(reference.target.kind()));
+        for (i, text) in lines.into_iter().enumerate() {
+            let color = if show_hint && i + 1 == usize::from(height) {
+                theme::BLUE
+            } else {
+                theme::TEXT
+            };
+            frame.render_widget(
+                Line::from(vec![
+                    Span::styled("▎", accent),
+                    Span::styled(format!(" {text}"), Style::new().fg(color)),
+                ]),
+                Rect::new(x, y + i as u16, bubble.width, 1),
+            );
+        }
+    }
+
     fn draw_list(&mut self, frame: &mut Frame, area: Rect, base: Option<&Path>) {
+        let title = if self.list_focused {
+            "References  ·  f snapshot"
+        } else {
+            "References  ·  f focus"
+        };
+        let area = theme::section(frame, area, title, theme::PANEL);
         let mut items = Vec::new();
         let mut group = None;
         for &(index, _) in &self.entries {
@@ -366,7 +417,7 @@ impl References {
                 };
                 items.push(ListItem::new(Line::styled(
                     name,
-                    reference_style(kind).bold(),
+                    Style::new().fg(reference_color(kind)).bold(),
                 )));
                 group = Some(kind);
             }
@@ -375,33 +426,45 @@ impl References {
         }
         frame.render_stateful_widget(
             List::new(items)
-                .block(pane_border("References", self.list_focused))
-                .highlight_symbol("› ")
-                .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+                .highlight_symbol("▎ ")
+                .highlight_style(theme::SELECTION),
             area,
             &mut self.list,
         );
     }
 }
 
-fn pane_border(title: &str, focused: bool) -> Block<'_> {
-    Block::bordered()
-        .title(title)
-        .border_style(Style::new().fg(if focused {
-            Color::Cyan
-        } else {
-            Color::DarkGray
-        }))
+fn reference_color(kind: Kind) -> Color {
+    match kind {
+        Kind::Url => theme::CYAN,
+        Kind::Location => theme::AMBER,
+        Kind::File => theme::GREEN,
+    }
 }
 
-fn reference_style(kind: Kind) -> Style {
-    Style::new()
-        .fg(match kind {
-            Kind::Url => Color::Cyan,
-            Kind::Location => Color::Yellow,
-            Kind::File => Color::Green,
-        })
-        .add_modifier(Modifier::UNDERLINED)
+fn wrap_target(target: &str, width: usize, max_lines: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    let mut used = 0;
+    for grapheme in target.graphemes(true) {
+        let size = grapheme.width();
+        if used + size > width {
+            if lines.len() == max_lines {
+                let line = lines.last_mut().unwrap();
+                if used == width
+                    && let Some((last, _)) = line.grapheme_indices(true).next_back()
+                {
+                    line.truncate(last);
+                }
+                line.push('…');
+                break;
+            }
+            lines.push(String::new());
+            used = 0;
+        }
+        lines.last_mut().unwrap().push_str(grapheme);
+        used += size;
+    }
+    lines
 }
 
 fn open_url(url: &str) -> Result<()> {
@@ -458,7 +521,9 @@ mod tests {
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         view.handle_key(key(KeyCode::Tab), size);
         assert_eq!(
-            view.selection_message().as_deref(),
+            view.current()
+                .map(|reference| reference.target.to_string())
+                .as_deref(),
             Some("https://a.example")
         );
         view.handle_key(key(KeyCode::Tab), size);
@@ -467,11 +532,17 @@ mod tests {
         view.handle_key(key(KeyCode::BackTab), size);
         assert_eq!(view.cursor.x, 18);
 
+        view.handle_key(key(KeyCode::Char('v')), size);
         view.handle_key(key(KeyCode::Char('f')), size);
         view.handle_key(key(KeyCode::Down), size);
         assert_eq!(view.cursor.x, 0);
         view.handle_key(key(KeyCode::Down), size);
-        assert_eq!(view.selection_message().as_deref(), Some("./file.rs:2"));
+        assert_eq!(
+            view.current()
+                .map(|reference| reference.target.to_string())
+                .as_deref(),
+            Some("./file.rs:2")
+        );
         view.handle_key(key(KeyCode::Char('v')), size);
         view.handle_key(key(KeyCode::Right), size);
         assert_eq!(view.cursor.x, 55);

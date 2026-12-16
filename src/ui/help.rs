@@ -1,11 +1,12 @@
 use crossterm::event::KeyCode;
 use ratatui::{
     Frame,
-    layout::{Constraint, Flex, Layout},
-    style::{Color, Style},
-    text::Line,
-    widgets::{Block, Clear, Paragraph},
+    style::Style,
+    text::{Line, Span},
+    widgets::Paragraph,
 };
+
+use super::theme;
 
 const GROUPS: &[(&str, &[&str])] = &[
     (
@@ -66,7 +67,7 @@ impl Help {
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
-        let heading = Style::new().fg(Color::Cyan).bold();
+        let heading = Style::new().fg(theme::CYAN).bold();
         let mut lines = Vec::new();
         for (title, shortcuts) in GROUPS {
             if !lines.is_empty() {
@@ -76,23 +77,20 @@ impl Help {
             lines.extend(shortcuts.iter().map(|text| Line::raw(*text)));
         }
 
-        let [area] = Layout::horizontal([Constraint::Length(54)])
-            .flex(Flex::Center)
-            .areas(frame.area());
-        let [area] = Layout::vertical([Constraint::Length(lines.len() as u16 + 2)])
-            .flex(Flex::Center)
-            .areas(area);
-        let block = Block::bordered()
-            .title(" Keyboard shortcuts ")
-            .title_bottom(" ↑↓ scroll · ?/Esc/q close ");
-        let inner = block.inner(area);
+        let area = theme::centered(frame.area(), 54, lines.len() as u16 + 3);
+        let inner = theme::card(
+            frame,
+            area,
+            Line::from(vec![
+                Span::styled("Keyboard shortcuts", Style::new().fg(theme::CYAN).bold()),
+                Span::styled(
+                    "  ·  ↑↓ scroll  ·  ?/Esc/q close",
+                    Style::new().fg(theme::TEXT),
+                ),
+            ]),
+        );
         self.max_offset = (lines.len() as u16).saturating_sub(inner.height);
         self.offset = self.offset.min(self.max_offset);
-
-        frame.render_widget(Clear, area);
-        frame.render_widget(
-            Paragraph::new(lines).scroll((self.offset, 0)).block(block),
-            area,
-        );
+        frame.render_widget(Paragraph::new(lines).scroll((self.offset, 0)), inner);
     }
 }
