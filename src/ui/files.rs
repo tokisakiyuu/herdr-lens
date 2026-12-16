@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
 };
@@ -155,6 +155,19 @@ impl FileTree {
     }
 }
 
+#[derive(Default)]
+struct FileReview {
+    selections: Vec<Selection>,
+    cited: bool,
+    comment: Option<String>,
+}
+
+impl FileReview {
+    fn has_file_item(&self) -> bool {
+        self.cited || self.comment.is_some()
+    }
+}
+
 pub(super) struct Files {
     root: Option<PathBuf>,
     tree: FileTree,
@@ -170,8 +183,7 @@ pub(super) struct Files {
     preview_location: FileLocation,
     preview: Option<Preview>,
     preview_error: Option<String>,
-    reviews: HashMap<PathBuf, Vec<Selection>>,
-    file_comments: HashMap<PathBuf, (String, String)>,
+    reviews: BTreeMap<PathBuf, FileReview>,
     file_editor: Option<comment::Comment>,
     notice: Option<String>,
 }
@@ -193,8 +205,7 @@ impl Files {
             preview_location: FileLocation::default(),
             preview: None,
             preview_error: None,
-            reviews: HashMap::new(),
-            file_comments: HashMap::new(),
+            reviews: BTreeMap::new(),
             file_editor: None,
             notice: None,
         }
@@ -382,13 +393,17 @@ impl Files {
 
     fn load_preview(&mut self, path: Option<PathBuf>, location: FileLocation, jump: bool) {
         if let Some(old_path) = &self.preview_path
-            && let Some(review) = self
+            && let Some(selections) = self
                 .preview
                 .take()
                 .and_then(|mut preview| preview.take_review())
-            && (!review.is_empty() || path.as_ref() == Some(old_path))
         {
-            self.reviews.insert(old_path.clone(), review);
+            let review = self.reviews.entry(old_path.clone()).or_default();
+            if selections.is_empty() && !review.has_file_item() {
+                self.reviews.remove(old_path);
+            } else {
+                review.selections = selections;
+            }
         }
         self.preview = None;
         self.preview_error = None;
@@ -398,10 +413,9 @@ impl Files {
             } else {
                 match Preview::open(path, location) {
                     Ok(mut preview) => {
-                        if preview.is_text()
-                            && let Some(review) = self.reviews.remove(path)
-                        {
-                            preview.restore_review(review, jump);
+                        if preview.is_text() {
+                            let review = self.reviews.entry(path.clone()).or_default();
+                            preview.restore_review(std::mem::take(&mut review.selections), jump);
                         }
                         self.preview = Some(preview);
                     }
@@ -437,34 +451,72 @@ impl Files {
                 || self.preview.as_ref().is_some_and(Preview::editing_comment))
     }
 
-    pub fn handle_review_key(
-        &mut self,
-        key: KeyEvent,
-        base: Option<&Path>,
-        send: impl FnOnce(&str) -> crate::Result<()>,
-    ) -> bool {
+    fn line_items<'a>(&'a self, path: &Path, review: &'a FileReview) -> &'a [Selection] {
+        if self.preview_path.as_deref() == Some(path)
+            && let Some(selections) = self.preview.as_ref().and_then(Preview::selections)
+        {
+            return selections;
+        }
+        &review.selections
+    }
+
+    pub fn queued_count(&self) -> usize {
+        self.reviews
+            .iter()
+            .map(|(path, review)| {
+                usize::from(review.has_file_item()) + self.line_items(path, review).len()
+            })
+            .sum()
+    }
+
+    pub fn review_text(&mut self, base: Option<&Path>) -> String {
+        if let Some(preview) = &mut self.preview {
+            preview.finish_selection();
+        }
+        let mut blocks = Vec::new();
+        for (path, review) in &self.reviews {
+            if review.has_file_item() {
+                blocks.push(comment::format_review_item(
+                    path,
+                    base,
+                    None,
+                    review.comment.as_deref(),
+                ));
+            }
+            for selection in self.line_items(path, review) {
+                blocks.push(comment::format_review_item(
+                    path,
+                    base,
+                    Some(selection.range()),
+                    selection.comment(),
+                ));
+            }
+        }
+        blocks.join("\n")
+    }
+
+    pub fn handle_review_key(&mut self, key: KeyEvent, base: Option<&Path>) -> bool {
         if let Some(editor) = &mut self.file_editor {
-            match editor.handle_key(key, send) {
+            match editor.handle_key(key) {
                 comment::Outcome::Editing => {}
                 comment::Outcome::Cancelled => self.file_editor = None,
-                comment::Outcome::Sent { label, text } => {
+                comment::Outcome::Saved(text) => {
                     if let Some(path) = &self.preview_path {
-                        self.file_comments
-                            .insert(path.clone(), (label.clone(), text));
+                        self.reviews.entry(path.clone()).or_default().comment = Some(text);
                     }
                     self.file_editor = None;
-                    self.notice = Some(format!("Sent comment on {label} to agent input."));
+                    self.notice = Some("Comment queued.".into());
                 }
             }
             return true;
         }
         if self.editing_comment() {
-            if let Some(notice) = self
+            if self
                 .preview
                 .as_mut()
-                .and_then(|preview| preview.handle_comment(key, send))
+                .is_some_and(|preview| preview.handle_comment(key))
             {
-                self.notice = Some(notice);
+                self.notice = Some("Comment queued.".into());
             }
             return true;
         }
@@ -481,27 +533,33 @@ impl Files {
             self.notice = Some("Select a file first.".into());
             return true;
         };
-        let line_review = self
-            .preview
-            .as_mut()
-            .filter(|preview| self.fullscreen && preview.is_text());
+        let line_review = self.preview.as_mut().filter(|_| self.fullscreen);
         self.notice = if key.code == KeyCode::Char('c') {
             if let Some(preview) = line_review
                 && let Some(started) = preview.start_line_comment(path, base)
             {
                 (!started).then(|| "Choose a selection with [ / ].".into())
             } else {
-                let previous = self.file_comments.get(path).map_or("", |(_, text)| text);
+                let previous = self
+                    .reviews
+                    .get(path)
+                    .and_then(|review| review.comment.as_deref())
+                    .unwrap_or_default();
                 self.file_editor = Some(comment::Comment::new(path, base, None, previous));
                 self.fullscreen = true;
                 None
             }
+        } else if line_review.is_some_and(Preview::finish_selection) {
+            Some("Selections are queued. Press S to send all reviews.".into())
         } else {
-            let ranges = line_review.map_or_else(Vec::new, Preview::citations);
-            let text = comment::format_citations(path, base, &ranges);
-            Some(match send(&text) {
-                Ok(()) => format!("Inserted {} into agent input.", text.replace('\n', " ")),
-                Err(error) => format!("Could not insert references: {error}"),
+            let review = self.reviews.entry(path.to_owned()).or_default();
+            review.cited = !review.cited;
+            Some(if review.cited {
+                "File reference queued.".into()
+            } else if review.comment.is_some() {
+                "File reference removed. The file comment is still queued.".into()
+            } else {
+                "File reference removed.".into()
             })
         };
         true
@@ -510,6 +568,9 @@ impl Files {
     pub fn leave(&mut self) {
         if self.fullscreen {
             self.fullscreen = false;
+            if let Some(preview) = &mut self.preview {
+                preview.finish_selection();
+            }
             self.update_preview();
         }
         self.notice = None;
@@ -613,15 +674,15 @@ impl Files {
 
     pub fn hint(&self) -> String {
         if self.editing_comment() {
-            "Enter insert · Esc cancel · ←/→ edit".into()
+            "Enter save · Esc cancel · ←/→ edit".into()
         } else if self.fullscreen && self.preview.as_ref().is_some_and(Preview::is_text) {
-            "Space/v select · x remove · [/] jump · a attach · c comment · Esc clear/back · j/k move · h/l scroll · Ctrl+d/u page · g/G ends · y copy".into()
+            "Space/v select · x remove · [/] jump · a cite · c comment · q tree · Esc clear/back · j/k move · h/l scroll · Ctrl+d/u page · g/G ends · y copy".into()
         } else if self.fullscreen {
-            format!("a attach · c comment · {SCROLL_KEYS} · y copy path · q/Esc back")
+            format!("a cite · c comment · {SCROLL_KEYS} · y copy path · q/Esc back")
         } else if self.editing_search() {
             "Enter confirm · Esc cancel · ↑↓ select".into()
         } else {
-            "j/k select · h/l tree · Enter/z open · a attach · c comment · / search · . hidden · y copy · r refresh".into()
+            "j/k select · h/l tree · Enter/z open · a cite · c comment · / search · . hidden · y copy · r refresh".into()
         }
     }
 
@@ -698,16 +759,27 @@ impl Files {
                         } else {
                             theme::TEXT
                         };
-                        let icon = if !node.directory {
+                        let queued = !node.directory
+                            && self.root.as_ref().is_some_and(|root| {
+                                let path = root.join(&node.relative);
+                                self.reviews.get(&path).is_some_and(|review| {
+                                    review.has_file_item()
+                                        || !self.line_items(&path, review).is_empty()
+                                })
+                            });
+                        let icon = if queued {
+                            "● "
+                        } else if !node.directory {
                             "  "
                         } else if self.is_expanded(node) {
                             "▾ "
                         } else {
                             "▸ "
                         };
+                        let icon_color = if queued { theme::AMBER } else { color };
                         Line::from(vec![
                             Span::raw("  ".repeat(node.depth)),
-                            Span::styled(icon, Style::new().fg(color)),
+                            Span::styled(icon, Style::new().fg(icon_color)),
                             Span::styled(node.name.as_str(), Style::new().fg(color)),
                         ])
                     })
@@ -732,12 +804,14 @@ impl Files {
                 Layout::vertical([Constraint::Length(4), Constraint::Min(0)]).areas(area);
             editor.draw(frame, card);
             area = body;
-        } else if let Some((label, text)) = self
-            .preview_path
-            .as_ref()
-            .and_then(|path| self.file_comments.get(path))
+        } else if let Some(path) = &self.preview_path
+            && let Some(text) = self
+                .reviews
+                .get(path)
+                .and_then(|review| review.comment.as_deref())
         {
-            area = comment::draw_file_comment(frame, area, label, text);
+            let label = comment::reference_label(path, self.root.as_deref(), None);
+            area = comment::draw_file_comment(frame, area, &label, text);
         }
         if area.is_empty() {
             return None;

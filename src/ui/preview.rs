@@ -109,21 +109,25 @@ impl Preview {
         }
     }
 
-    pub fn handle_comment(
-        &mut self,
-        key: KeyEvent,
-        send: impl FnOnce(&str) -> Result<()>,
-    ) -> Option<String> {
+    pub fn handle_comment(&mut self, key: KeyEvent) -> bool {
         match &mut self.content {
-            Content::Text(text) => text.handle_comment(key, send),
-            Content::Image(_) => None,
+            Content::Text(text) => text.handle_comment(key),
+            Content::Image(_) => false,
         }
     }
 
-    pub fn citations(&mut self) -> Vec<(usize, usize)> {
-        match &mut self.content {
-            Content::Text(text) => text.citations(),
-            Content::Image(_) => Vec::new(),
+    pub fn finish_selection(&mut self) -> bool {
+        if let Content::Text(text) = &mut self.content {
+            text.finish_visual();
+            return text.has_line_selection();
+        }
+        false
+    }
+
+    pub fn selections(&self) -> Option<&[Selection]> {
+        match &self.content {
+            Content::Text(text) => Some(text.selections()),
+            Content::Image(_) => None,
         }
     }
 
@@ -136,7 +140,10 @@ impl Preview {
 
     pub fn take_review(&mut self) -> Option<Vec<Selection>> {
         match &mut self.content {
-            Content::Text(text) => Some(text.take_review()),
+            Content::Text(text) => {
+                text.finish_visual();
+                Some(text.take_review())
+            }
             Content::Image(_) => None,
         }
     }

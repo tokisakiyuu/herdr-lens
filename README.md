@@ -64,7 +64,7 @@ expanded.
 | `h` / `←` | Collapse an expanded folder or move to its parent |
 | `/` | Filter paths and expand matching branches. `Enter` confirms, and `Esc` cancels or clears the filter |
 | `Enter` / `z` | Expand the selected file preview. `q` returns to the tree |
-| `a` / `c` | Attach the selected file or open a whole-file comment above its preview |
+| `a` / `c` | Toggle the whole-file reference or open a whole-file comment above its preview |
 | `.` / `r` / `y` | Toggle hidden and ignored files, refresh the tree, or copy the selected absolute path |
 
 Refs and Git jumps expand the target's parent folders and select the file.
@@ -82,25 +82,31 @@ the target range and moves the cursor to its first line.
 | `Space` / `x` | Space adds the current line or removes its selection. x removes the selection under the cursor |
 | `v` / `V` | Start a visual range. Move the cursor, then press v again to lock the range and keep earlier selections |
 | `[` / `]` | Jump to the previous or next selection |
-| `a` | Attach the current selection, all selections in source order if the cursor is outside them, or the whole file if nothing is selected |
+| `a` | Toggle the whole-file reference if nothing is selected. Line selections are already queued |
 | `c` | Comment below the current or only selection. An active visual range locks first. With no selection, comment above the preview |
+| `q` | Return to the tree and keep the queued review |
 | `Esc` | Cancel the comment editor or visual range first, then clear selections, then return to the tree |
 
-References use bracketed labels such as `[src/main.rs]`,
-`[src/main.rs:37]`, or `[src/main.rs:37-40]`. Multiple references use one
-label per line. Press `Enter` in the comment editor to paste the label and
-comment into the original pane in this format:
+Line selections and comments are queued locally in the current Rimuru
+session. Press `Enter` in a comment editor to save the card. Press `c` again
+to edit it. Removing a selection also removes its queued comment. The file
+tree marks queued files with `●`, and the header shows the item count.
+
+From any tab, press `S` or `Ctrl+s` outside an editor to insert all items
+into the original Agent input and close Rimuru. The batch is sorted by
+path, with each whole-file item before its line ranges. For example:
 
 ```text
+[README.md]
+[src/main.rs]
+Review the entry point.
 [src/main.rs:37-40]
 Review this branch.
+[src/main.rs:52]
 ```
 
-Multiline blocks use Herdr's paste API and require a detected agent that
-supports bracketed paste. The plugin leaves the pasted text ready for you
-to send. Comments stay visible during the session, below their selection
-or above the file preview. Press `c` again to edit a saved comment.
-Removing a selection also removes its displayed comment.
+Multiline blocks use Herdr's paste API and require a detected Agent with
+bracketed paste enabled. The pasted review is ready for you to send.
 
 Text previews support UTF-8 files up to 4 MiB. Image previews support PNG,
 JPEG, GIF, WebP, BMP, and ICO up to 32 MiB and 16 megapixels. Animated images

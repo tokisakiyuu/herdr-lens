@@ -32,7 +32,7 @@ pub(super) struct Comment {
 pub(super) enum Outcome {
     Editing,
     Cancelled,
-    Sent { label: String, text: String },
+    Saved(String),
 }
 
 impl Comment {
@@ -52,27 +52,19 @@ impl Comment {
         }
     }
 
-    pub fn handle_key(&mut self, key: KeyEvent, send: impl FnOnce(&str) -> Result<()>) -> Outcome {
+    pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
         if key.kind == KeyEventKind::Release {
             return Outcome::Editing;
         }
         match key.code {
             KeyCode::Esc if key.kind == KeyEventKind::Press => return Outcome::Cancelled,
             KeyCode::Enter if key.kind == KeyEventKind::Press => {
-                if one_line(&self.input).trim().is_empty() {
-                    self.error = Some("Enter a comment first.".into());
-                    return Outcome::Editing;
+                let text = one_line(&self.input);
+                let text = text.trim();
+                if !text.is_empty() {
+                    return Outcome::Saved(text.to_owned());
                 }
-                let text = format_agent_comment(&self.label, &self.input);
-                match send(&text) {
-                    Ok(()) => {
-                        return Outcome::Sent {
-                            label: self.label.clone(),
-                            text: one_line(&self.input).trim().to_owned(),
-                        };
-                    }
-                    Err(error) => self.error = Some(format!("Could not insert comment: {error}")),
-                }
+                self.error = Some("Enter a comment first.".into());
             }
             KeyCode::Backspace => {
                 let previous = self.previous_boundary();
@@ -148,7 +140,7 @@ impl Comment {
         if inner.height > 1 {
             let (message, color) = match &self.error {
                 Some(error) => (display_text(error), theme::RED),
-                None => ("Enter insert · Esc cancel".into(), theme::BLUE),
+                None => ("Enter save · Esc cancel".into(), theme::BLUE),
             };
             let status = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
             frame.render_widget(
@@ -196,7 +188,7 @@ pub(super) fn draw_file_comment(frame: &mut Frame, area: Rect, label: &str, text
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(theme::BLUE))
         .title(Line::styled(
-            format!(" Comment sent · {label} "),
+            format!(" Comment queued · {label} "),
             Style::new().fg(theme::BLUE).bold(),
         ))
         .padding(Padding::horizontal(1));
@@ -231,23 +223,17 @@ pub(super) fn reference_label(
     format!("[{}{location}]", one_line(&path.to_string_lossy()))
 }
 
-pub(super) fn format_citations(
+pub(super) fn format_review_item(
     path: &Path,
     base: Option<&Path>,
-    ranges: &[(usize, usize)],
+    range: Option<(usize, usize)>,
+    comment: Option<&str>,
 ) -> String {
-    if ranges.is_empty() {
-        return reference_label(path, base, None);
+    let label = reference_label(path, base, range);
+    match comment {
+        Some(comment) => format!("{label}\n{}", one_line(comment).trim()),
+        None => label,
     }
-    ranges
-        .iter()
-        .map(|&range| reference_label(path, base, Some(range)))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn format_agent_comment(label: &str, comment: &str) -> String {
-    format!("{label}\n{}", one_line(comment).trim())
 }
 
 pub(super) fn send_to_pane(binary: &OsStr, pane: &str, text: &str) -> Result<()> {
@@ -316,8 +302,6 @@ fn request(socket: &Path, method: &str, params: serde_json::Value) -> Result<ser
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::*;
@@ -343,32 +327,25 @@ mod tests {
             ),
             (None, "Whole file", "[src/ui/files.rs]\nWhole file"),
         ] {
-            assert_eq!(
-                format_agent_comment(&reference_label(path, base, range), body),
-                expected
-            );
+            assert_eq!(format_review_item(path, base, range, Some(body)), expected);
         }
-        assert_eq!(format_citations(path, base, &[]), "[src/ui/files.rs]");
         assert_eq!(
-            format_citations(path, base, &[(23, 32), (40, 40)]),
-            "[src/ui/files.rs:23-32]\n[src/ui/files.rs:40]"
+            format_review_item(path, base, None, None),
+            "[src/ui/files.rs]"
         );
         assert_eq!(
-            format_citations(Path::new("/outside/example.rs"), base, &[(3, 4)]),
+            format_review_item(Path::new("/outside/example.rs"), base, Some((3, 4)), None),
             "[/outside/example.rs:3-4]"
         );
     }
 
     #[test]
     fn retains_only_the_structural_newline_in_comments() {
-        let label = reference_label(
+        let text = format_review_item(
             Path::new("/repo/control\r\n\u{1b}.rs"),
             Some(Path::new("/repo")),
             Some((1, 1)),
-        );
-        let text = format_agent_comment(
-            &label,
-            "\r\nfirst\nsecond\r\nthird\u{2028}fourth\u{1b}\u{7f}\n",
+            Some("\r\nfirst\nsecond\r\nthird\u{2028}fourth\u{1b}\u{7f}\n"),
         );
         assert_eq!(text, "[control   .rs:1]\nfirst second  third fourth");
         assert_eq!(
@@ -411,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn edits_chinese_text_and_only_enter_submits() {
+    fn edits_chinese_text_and_only_enter_saves() {
         let mut comment = Comment::new(
             Path::new("/repo/example.rs"),
             Some(Path::new("/repo")),
@@ -430,10 +407,7 @@ mod tests {
             KeyCode::End,
             KeyCode::Char('!'),
         ] {
-            assert!(matches!(
-                comment.handle_key(key(code), |_| panic!("unexpected send")),
-                Outcome::Editing
-            ));
+            assert!(matches!(comment.handle_key(key(code)), Outcome::Editing));
         }
         assert_eq!(comment.input, "A你中!");
         let mut terminal = Terminal::new(TestBackend::new(50, 9)).unwrap();
@@ -450,38 +424,22 @@ mod tests {
         assert!(screen.contains("Comment · [example.rs:7-9]"));
         assert!(screen.contains('中'));
 
-        let sent = Cell::new(false);
-        let outcome = comment.handle_key(key(KeyCode::Enter), |text| {
-            sent.set(true);
-            assert_eq!(text, "[example.rs:7-9]\nA你中!");
-            Ok(())
-        });
-        assert!(sent.get());
-        assert!(
-            matches!(outcome, Outcome::Sent { label, text } if label == "[example.rs:7-9]" && text == "A你中!")
-        );
+        let outcome = comment.handle_key(key(KeyCode::Enter));
+        assert!(matches!(outcome, Outcome::Saved(text) if text == "A你中!"));
     }
 
     #[test]
-    fn blank_submission_and_cancel_do_not_send_and_failures_keep_the_draft() {
+    fn blank_or_cancelled_comments_are_not_saved() {
         let mut comment = Comment::new(Path::new("/example.rs"), None, Some((7, 7)), "");
-        comment.handle_key(key(KeyCode::Char(' ')), |_| panic!("unexpected send"));
+        comment.handle_key(key(KeyCode::Char(' ')));
         assert!(matches!(
-            comment.handle_key(key(KeyCode::Enter), |_| panic!("unexpected send")),
+            comment.handle_key(key(KeyCode::Enter)),
             Outcome::Editing
         ));
         assert_eq!(comment.error.as_deref(), Some("Enter a comment first."));
         assert!(matches!(
-            comment.handle_key(key(KeyCode::Esc), |_| panic!("unexpected send")),
+            comment.handle_key(key(KeyCode::Esc)),
             Outcome::Cancelled
         ));
-
-        comment.handle_key(key(KeyCode::Char('字')), |_| panic!("unexpected send"));
-        assert!(matches!(
-            comment.handle_key(key(KeyCode::Enter), |_| Err("pane closed".into())),
-            Outcome::Editing
-        ));
-        assert_eq!(comment.input, " 字");
-        assert!(comment.error.unwrap().contains("pane closed"));
     }
 }

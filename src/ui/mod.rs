@@ -8,7 +8,7 @@ mod theme;
 
 use std::{io, path::PathBuf, time::Duration};
 
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Constraint, Layout, Rect},
@@ -122,6 +122,41 @@ impl App {
             self.files.as_mut().unwrap().handle_key(key);
             return true;
         }
+        let context = &self.overlay.capture.context;
+        let base = context
+            .git_root
+            .as_deref()
+            .or_else(|| context.working_dir());
+        if self.tab == Tab::Files && self.files.as_ref().is_some_and(Files::editing_comment) {
+            self.files.as_mut().unwrap().handle_review_key(key, base);
+            return true;
+        }
+        let send_review = key.kind == KeyEventKind::Press
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::SUPER)
+            && (key.code == KeyCode::Char('S')
+                || (key.code == KeyCode::Char('s')
+                    && key.modifiers.contains(KeyModifiers::CONTROL)));
+        if send_review {
+            self.help = None;
+            let text = self
+                .files
+                .as_mut()
+                .map_or_else(String::new, |files| files.review_text(base));
+            if text.is_empty() {
+                self.status = Some(
+                    "Nothing queued to send (select lines, press a to cite, or c to comment)."
+                        .into(),
+                );
+            } else {
+                match send(&self.overlay.binary, &context.pane_id, &text) {
+                    Ok(()) => return false,
+                    Err(error) => self.status = Some(format!("Could not insert review: {error}")),
+                }
+            }
+            return true;
+        }
         if let Some(help) = &mut self.help {
             match key.code {
                 KeyCode::Char('?' | 'q') | KeyCode::Esc if key.kind == KeyEventKind::Press => {
@@ -131,23 +166,9 @@ impl App {
             }
             return true;
         }
-        if self.tab == Tab::Files {
-            let context = &self.overlay.capture.context;
-            let base = context
-                .git_root
-                .as_deref()
-                .or_else(|| context.working_dir());
-            if self
-                .files
-                .as_mut()
-                .unwrap()
-                .handle_review_key(key, base, |text| {
-                    send(&self.overlay.binary, &context.pane_id, text)
-                })
-            {
-                self.status = None;
-                return true;
-            }
+        if self.tab == Tab::Files && self.files.as_mut().unwrap().handle_review_key(key, base) {
+            self.status = None;
+            return true;
         }
         if key.code == KeyCode::Char('?') {
             if key.kind == KeyEventKind::Press {
@@ -312,6 +333,14 @@ impl App {
             Style::new().fg(theme::GREEN),
         )];
         spans.extend(self.tab_spans());
+        if let Some(count) = self
+            .files
+            .as_ref()
+            .map(Files::queued_count)
+            .filter(|&count| count > 0)
+        {
+            spans.push(review_badge(count));
+        }
         spans.push(Span::styled(" ? ", Style::new().fg(theme::BLUE).bold()));
         let line = Line::from(spans);
         let width = line.width().min(usize::from(area.width)) as u16;
@@ -359,6 +388,9 @@ impl App {
             Style::new().fg(theme::GREEN).bold(),
         )];
         spans.extend(self.tab_spans());
+        if let Some(files) = &self.files {
+            spans.push(review_badge(files.queued_count()));
+        }
         if let Some(path) = context
             .git_root
             .as_deref()
@@ -405,6 +437,13 @@ impl App {
         frame.render_widget(Line::from(spans), footer);
         image_area
     }
+}
+
+fn review_badge(count: usize) -> Span<'static> {
+    Span::styled(
+        format!(" Review: {count} · S send "),
+        Style::new().fg(theme::AMBER).bold(),
+    )
 }
 
 fn display_text(text: &str) -> String {
@@ -599,17 +638,19 @@ mod tests {
         assert!(screen(&mut app).contains("▎       code.rs"));
     }
 
-    fn press_and_check_paste(app: &mut App, key: KeyCode, expected: &str) {
-        let mut pasted = false;
-        assert!(
-            app.handle_key_with(KeyEvent::new(key, KeyModifiers::NONE), |_, pane, text| {
-                assert_eq!(pane, "w3:p7");
-                assert_eq!(text, expected);
-                pasted = true;
-                Ok(())
-            })
-        );
-        assert!(pasted);
+    fn save_comment(app: &mut App, text: &str) {
+        press(app, KeyCode::Char('c'));
+        for ch in text.chars() {
+            press(app, KeyCode::Char(ch));
+        }
+        assert!(app.handle_key_with(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            |_, _, _| { panic!("saving a comment must not contact the agent") }
+        ));
+    }
+
+    fn send_key(ch: char, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(ch), modifiers)
     }
 
     #[test]
@@ -626,28 +667,18 @@ mod tests {
     }
 
     #[test]
-    fn inline_review_captures_input_sends_to_source_pane_and_splits_code() {
-        use std::os::unix::fs::PermissionsExt;
-
+    fn inline_review_captures_input_and_queues_comments_between_code_lines() {
         let root = tempfile::tempdir().unwrap();
         fs::write(
             root.path().join("code.rs"),
             "first\nsecond\nthird\nfourth\nfifth",
         )
         .unwrap();
-        let fake = root.path().join("test-herdr");
-        fs::write(&fake, b"#!/bin/sh\nprintf '%s\\000' \"$@\" > \"$0.args\"\n").unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
-        let args = root.path().join("test-herdr.args");
         let mut app = refs_app("code.rs:2-3", root.path());
-        app.overlay.binary = fake.into_os_string();
-        app.overlay.capture.context.pane_id = "w3:p7".into();
         press(&mut app, KeyCode::Enter);
+        assert!(screen(&mut app).contains("Review: 1"));
         press(&mut app, KeyCode::Char('a'));
-        assert_eq!(
-            fs::read(&args).unwrap(),
-            b"pane\0send-text\0w3:p7\0[code.rs:2-3]\0"
-        );
+        assert!(screen(&mut app).contains("Selections are queued"));
 
         press(&mut app, KeyCode::Char('c'));
         let editing = screen(&mut app);
@@ -664,21 +695,11 @@ mod tests {
         press(&mut app, KeyCode::Char('舍'));
         press(&mut app, KeyCode::Esc);
         assert!(!app.files.as_ref().unwrap().editing_comment());
-        assert!(screen(&mut app).contains("3  third"));
 
-        press(&mut app, KeyCode::Char('c'));
-        for ch in "123q?r 检查".chars() {
-            press(&mut app, KeyCode::Char(ch));
-        }
-        assert!(app.files.as_ref().unwrap().editing_comment());
+        save_comment(&mut app, "123q?r S 检查");
         assert_eq!(app.tab, Tab::Files);
         assert!(app.help.is_none());
-        press_and_check_paste(&mut app, KeyCode::Enter, "[code.rs:2-3]\n123q?r 检查");
         assert!(!app.files.as_ref().unwrap().editing_comment());
-        assert_eq!(
-            app.files.as_ref().unwrap().status(),
-            Some("Sent comment on [code.rs:2-3] to agent input.")
-        );
         press(&mut app, KeyCode::Char('r'));
         let saved = screen(&mut app);
         let rows: Vec<_> = saved.lines().collect();
@@ -686,23 +707,21 @@ mod tests {
             .iter()
             .position(|line| line.contains("3  third"))
             .unwrap();
-        assert!(rows[anchor + 1].contains("Comment sent · :2-3"), "{saved}");
-        assert!(rows[anchor + 2].contains("123q?r 检"), "{saved}");
+        assert!(
+            rows[anchor + 1].contains("Comment queued · :2-3"),
+            "{saved}"
+        );
+        assert!(rows[anchor + 2].contains("123q?r S 检"), "{saved}");
         assert!(rows[anchor + 4].contains("4  fourth"), "{saved}");
 
-        for code in [KeyCode::Char('g'), KeyCode::Char(' '), KeyCode::Char('G')] {
-            press(&mut app, code);
-        }
-        press_and_check_paste(&mut app, KeyCode::Char('a'), "[code.rs:1]\n[code.rs:2-3]");
-        press(&mut app, KeyCode::Char('['));
         press(&mut app, KeyCode::Char('x'));
-        assert!(!screen(&mut app).contains("Comment sent"));
+        let removed = screen(&mut app);
+        assert!(!removed.contains("Comment queued"));
+        assert!(removed.contains("Review: 0"));
     }
 
     #[test]
-    fn files_attach_and_comment_on_whole_text_and_image_files() {
-        use std::os::unix::fs::PermissionsExt;
-
+    fn whole_file_reviews_work_for_text_and_image_and_keep_the_draft_local() {
         let root = tempfile::tempdir().unwrap();
         fs::write(
             root.path().join("code.rs"),
@@ -712,34 +731,39 @@ mod tests {
         image::DynamicImage::new_rgba8(4, 2)
             .save(root.path().join("pic.png"))
             .unwrap();
-        let fake = root.path().join("test-herdr");
-        fs::write(&fake, b"#!/bin/sh\nprintf '%s\\000' \"$@\" > \"$0.args\"\n").unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
-
         let mut app = refs_app("", root.path());
-        app.overlay.binary = fake.into_os_string();
-        app.overlay.capture.context.pane_id = "w3:p7".into();
         press(&mut app, KeyCode::Char('3'));
-        for (file, content) in [("code.rs", "code-first-line"), ("pic.png", "4 × 2")] {
-            press(&mut app, KeyCode::Char('a'));
-            assert_eq!(
-                fs::read(root.path().join("test-herdr.args")).unwrap(),
-                format!("pane\0send-text\0w3:p7\0[{file}]\0").as_bytes()
-            );
+        for (file, content, previous) in
+            [("code.rs", "code-first-line", 0), ("pic.png", "4 × 2", 1)]
+        {
+            for expected in [previous + 1, previous] {
+                assert!(
+                    app.handle_key_with(send_key('a', KeyModifiers::NONE), |_, _, _| {
+                        panic!("toggling a file reference must stay local")
+                    })
+                );
+                assert_eq!(app.files.as_ref().unwrap().queued_count(), expected);
+            }
             press(&mut app, KeyCode::Char('c'));
             let editing = screen(&mut app);
             let label = format!("Comment · [{file}]");
             assert!(editing.find(&label).unwrap() < editing.find(content).unwrap());
+            assert!(
+                app.handle_key_with(send_key('s', KeyModifiers::CONTROL), |_, _, _| {
+                    panic!("comment input owns Ctrl+s")
+                })
+            );
             for ch in "检查".chars() {
                 press(&mut app, KeyCode::Char(ch));
             }
-            press_and_check_paste(&mut app, KeyCode::Enter, &format!("[{file}]\n检查"));
+            press(&mut app, KeyCode::Enter);
             let saved = screen(&mut app);
             assert!(
-                saved.find(&format!("Comment sent · [{file}]")).unwrap()
+                saved.find(&format!("Comment queued · [{file}]")).unwrap()
                     < saved.find(content).unwrap()
             );
             press(&mut app, KeyCode::Esc);
+            assert!(screen(&mut app).contains(&format!("● {file}")));
             press(&mut app, KeyCode::Enter);
             press(&mut app, KeyCode::Char('c'));
             assert!(screen(&mut app).contains('检'));
@@ -747,6 +771,80 @@ mod tests {
             press(&mut app, KeyCode::Esc);
             press(&mut app, KeyCode::Down);
         }
+    }
+
+    #[test]
+    fn batches_reviews_across_files_in_order_and_exits_only_after_a_successful_insert() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("z.rs"), "one\ntwo\nthree\nfour\nfive\nsix").unwrap();
+        fs::write(root.path().join("a.rs"), "fn main() {}").unwrap();
+        let mut app = refs_app("z.rs:2-3", root.path());
+        app.overlay.capture.context.pane_id = "w3:p7".into();
+
+        assert!(
+            app.handle_key_with(send_key('S', KeyModifiers::SHIFT), |_, _, _| {
+                panic!("nothing is queued")
+            })
+        );
+        assert!(screen(&mut app).contains("Nothing queued to send"));
+        press(&mut app, KeyCode::Enter);
+        save_comment(&mut app, "first range");
+        for code in [
+            KeyCode::Char('j'),
+            KeyCode::Char('v'),
+            KeyCode::Char('j'),
+            KeyCode::Char('v'),
+        ] {
+            press(&mut app, code);
+        }
+        save_comment(&mut app, "second range");
+        for code in [
+            KeyCode::Char('G'),
+            KeyCode::Char(' '),
+            KeyCode::Char('q'),
+            KeyCode::Char('a'),
+        ] {
+            press(&mut app, code);
+        }
+        save_comment(&mut app, "whole file");
+        for code in [KeyCode::Char('q'), KeyCode::Up, KeyCode::Char('a')] {
+            press(&mut app, code);
+        }
+        let tree = screen(&mut app);
+        assert!(tree.contains("Review: 5"), "{tree}");
+        assert!(tree.contains("● a.rs") && tree.contains("● z.rs"), "{tree}");
+
+        press(&mut app, KeyCode::Char('/'));
+        assert!(
+            app.handle_key_with(send_key('S', KeyModifiers::SHIFT), |_, _, _| {
+                panic!("search owns Shift+S")
+            })
+        );
+        assert!(screen(&mut app).contains("/S"));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('1'));
+
+        let expected = "[a.rs]\n[z.rs]\nwhole file\n[z.rs:2-3]\nfirst range\n[z.rs:4-5]\nsecond range\n[z.rs:6]";
+        let mut attempts = 0;
+        assert!(
+            app.handle_key_with(send_key('S', KeyModifiers::SHIFT), |_, pane, text| {
+                assert_eq!(pane, "w3:p7");
+                assert_eq!(text, expected);
+                attempts += 1;
+                Err("test failure".into())
+            })
+        );
+        assert!(screen(&mut app).contains("Could not insert review: test failure"));
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 5);
+        assert!(
+            !app.handle_key_with(send_key('s', KeyModifiers::CONTROL), |_, pane, text| {
+                assert_eq!(pane, "w3:p7");
+                assert_eq!(text, expected);
+                attempts += 1;
+                Ok(())
+            })
+        );
+        assert_eq!(attempts, 2);
     }
 
     #[test]

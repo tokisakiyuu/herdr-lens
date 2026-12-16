@@ -20,7 +20,7 @@ use syntect::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::{Result, refs::FileLocation};
+use crate::refs::FileLocation;
 
 use super::{
     super::{
@@ -101,6 +101,16 @@ struct SyntaxCache {
 pub(in crate::ui) struct Selection {
     rows: RangeInclusive<usize>,
     comment: Option<String>,
+}
+
+impl Selection {
+    pub(in crate::ui) fn range(&self) -> (usize, usize) {
+        (*self.rows.start() + 1, *self.rows.end() + 1)
+    }
+
+    pub(in crate::ui) fn comment(&self) -> Option<&str> {
+        self.comment.as_deref()
+    }
 }
 
 struct InlineEditor {
@@ -276,18 +286,12 @@ impl TextPreview {
         }
     }
 
-    pub(super) fn citations(&mut self) -> Vec<(usize, usize)> {
-        let selected = self
-            .lock_visual()
-            .or_else(|| self.selection_at(self.cursor));
-        let selections = match selected {
-            Some(index) => &self.selections[index..=index],
-            None => &self.selections,
-        };
-        selections
-            .iter()
-            .map(|selection| (*selection.rows.start() + 1, *selection.rows.end() + 1))
-            .collect()
+    pub(super) fn selections(&self) -> &[Selection] {
+        &self.selections
+    }
+
+    pub(super) fn finish_visual(&mut self) {
+        self.lock_visual();
     }
 
     pub(super) fn has_line_selection(&self) -> bool {
@@ -322,22 +326,20 @@ impl TextPreview {
         self.editor.is_some()
     }
 
-    pub(super) fn handle_comment(
-        &mut self,
-        key: KeyEvent,
-        send: impl FnOnce(&str) -> Result<()>,
-    ) -> Option<String> {
-        let editor = self.editor.as_mut()?;
-        match editor.draft.handle_key(key, send) {
-            Outcome::Editing => None,
+    pub(super) fn handle_comment(&mut self, key: KeyEvent) -> bool {
+        let Some(editor) = self.editor.as_mut() else {
+            return false;
+        };
+        match editor.draft.handle_key(key) {
+            Outcome::Editing => false,
             Outcome::Cancelled => {
                 self.editor = None;
-                None
+                false
             }
-            Outcome::Sent { label, text } => {
+            Outcome::Saved(text) => {
                 self.selections[editor.selection].comment = Some(text);
                 self.editor = None;
-                Some(format!("Sent comment on {label} to agent input."))
+                true
             }
         }
     }
@@ -385,7 +387,7 @@ impl TextPreview {
                     }
                     let text = selection.comment.as_deref()?;
                     let label = format!(
-                        " Comment sent · {} ",
+                        " Comment queued · {} ",
                         FileLocation {
                             row: Some(*selection.rows.start() + 1),
                             end_row: Some(after + 1),
@@ -632,18 +634,20 @@ impl TextPreview {
     ) {
         let (number_width, digits) = gutter;
         let cursor = index == self.cursor;
-        let row_style = match (selected, cursor) {
-            (true, true) => Style::new().bg(theme::SELECTION_FOCUS),
-            (true, false) => theme::SELECTION,
-            (false, true) => Style::new().bg(theme::PANEL),
-            (false, false) => Style::new(),
+        let row_style = if cursor {
+            Style::new().bg(theme::LINE_CURSOR)
+        } else if selected {
+            Style::new().bg(theme::LINE_SELECTION)
+        } else {
+            Style::new()
         };
         frame.buffer_mut().set_style(row, row_style);
-        let label_style = match (selected, cursor) {
-            (true, true) => Style::new().fg(theme::BASE).bg(theme::AMBER).bold(),
-            (true, false) => row_style.fg(theme::AMBER),
-            (false, true) => row_style.fg(theme::CYAN).bold(),
-            (false, false) => row_style.fg(theme::MUTED),
+        let label_style = if cursor {
+            Style::new().fg(theme::BASE).bg(theme::CYAN).bold()
+        } else if selected {
+            row_style.fg(theme::AMBER)
+        } else {
+            row_style.fg(theme::MUTED)
         };
         let label = Line::styled(format!("{:>digits$}", index + 1), label_style);
         frame.render_widget(
@@ -737,7 +741,7 @@ fn render_line<'a>(
     row_style: Style,
 ) -> Line<'a> {
     let mut spans = Vec::new();
-    let target_style = Style::new().fg(theme::BASE).bg(theme::AMBER).bold();
+    let target_style = Style::new().fg(theme::AMBER).bold().underlined();
     if let Some(target) = target {
         append_range(&mut spans, text, styles, 0..target.start);
         let symbol = if target.is_empty() {
@@ -790,6 +794,10 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::*;
+
+    fn ranges(preview: &TextPreview) -> Vec<(usize, usize)> {
+        preview.selections().iter().map(Selection::range).collect()
+    }
 
     #[test]
     fn renders_distinct_token_colors_for_native_syntaxes_and_aliases() {
@@ -948,7 +956,7 @@ mod tests {
         let gutter = &terminal.backend().buffer()[(0, 3)];
         assert!(gutter.modifier.contains(Modifier::BOLD));
         assert_eq!(gutter.fg, theme::BASE);
-        assert_eq!(gutter.bg, theme::AMBER);
+        assert_eq!(gutter.bg, theme::CYAN);
         preview.handle_key(input(KeyCode::Char('j')));
         preview.handle_key(input(KeyCode::Up));
         assert_eq!(preview.cursor, 11);
@@ -978,15 +986,15 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(30, 5)).unwrap();
         preview.handle_key(input(KeyCode::Down));
         preview.handle_key(input(KeyCode::Char(' ')));
-        assert_eq!(preview.citations(), vec![(2, 2)]);
+        assert_eq!(ranges(&preview), vec![(2, 2)]);
         terminal
             .draw(|frame| preview.draw(frame, frame.area()))
             .unwrap();
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(2, 1)].symbol(), " ");
         assert_eq!(buffer[(0, 1)].fg, theme::BASE);
-        assert_eq!(buffer[(0, 1)].bg, theme::AMBER);
-        assert_eq!(buffer[(29, 1)].bg, theme::SELECTION_FOCUS);
+        assert_eq!(buffer[(0, 1)].bg, theme::CYAN);
+        assert_eq!(buffer[(29, 1)].bg, theme::LINE_CURSOR);
         preview.handle_key(input(KeyCode::Char(' ')));
         assert!(preview.selections.is_empty());
 
@@ -999,12 +1007,12 @@ mod tests {
         assert_eq!(preview.visual_rows(), Some(0..=1));
         preview.handle_key(input(KeyCode::Char('V')));
         preview.handle_key(input(KeyCode::Char('G')));
-        assert_eq!(preview.citations(), vec![(1, 2)]);
+        assert_eq!(ranges(&preview), vec![(1, 2)]);
         assert!(preview.escape());
         assert!(!preview.escape());
         preview.handle_key(input(KeyCode::Char('v')));
         preview.handle_key(input(KeyCode::Char('v')));
-        assert_eq!(preview.citations(), vec![(5, 5)]);
+        assert_eq!(ranges(&preview), vec![(5, 5)]);
     }
 
     #[test]
@@ -1019,14 +1027,14 @@ mod tests {
         for ch in ['G', 'v', 'k', 'v', 'g', ' '] {
             press(&mut preview, ch);
         }
-        assert_eq!(preview.citations(), vec![(1, 1)]);
+        assert_eq!(ranges(&preview), vec![(1, 1), (6, 7)]);
         press(&mut preview, ']');
         assert_eq!(preview.cursor, 5);
-        assert_eq!(preview.citations(), vec![(6, 7)]);
+        assert_eq!(ranges(&preview), vec![(1, 1), (6, 7)]);
         press(&mut preview, '[');
         assert_eq!(preview.cursor, 0);
         press(&mut preview, 'j');
-        assert_eq!(preview.citations(), vec![(1, 1), (6, 7)]);
+        assert_eq!(ranges(&preview), vec![(1, 1), (6, 7)]);
         assert!(!preview.start_comment(path, None));
 
         for ch in ['v', 'G'] {
@@ -1037,7 +1045,7 @@ mod tests {
         for ch in ['k', 'v', 'g', 'v'] {
             press(&mut preview, ch);
         }
-        assert_eq!(preview.citations(), vec![(1, 7)]);
+        assert_eq!(ranges(&preview), vec![(1, 7)]);
         press(&mut preview, ' ');
         assert!(preview.selections.is_empty());
     }
@@ -1072,14 +1080,10 @@ mod tests {
 
         let body = "界".repeat(72) + "tail";
         for ch in body.chars() {
-            preview.handle_comment(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE), |_| {
-                panic!("unexpected send")
-            });
+            assert!(!preview.handle_comment(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)));
         }
-        preview.handle_comment(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), |text| {
-            assert_eq!(text, format!("[file.txt:17-20]\n{body}"));
-            Ok(())
-        });
+        assert!(preview.handle_comment(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+        assert_eq!(preview.selections()[0].comment(), Some(body.as_str()));
         terminal
             .draw(|frame| preview.draw(frame, frame.area()))
             .unwrap();
@@ -1122,12 +1126,10 @@ mod tests {
         let buffer = terminal.backend().buffer();
         assert!(matches!(buffer[(3, 0)].fg, Color::Rgb(..)));
         assert_ne!(buffer[(3, 0)].fg, buffer[(6, 0)].fg);
-        assert!(
-            buffer
-                .content()
-                .iter()
-                .any(|cell| cell.symbol() == "b" && cell.bg == theme::AMBER)
-        );
+        assert!(buffer.content().iter().any(|cell| cell.symbol() == "b"
+            && cell.fg == theme::AMBER
+            && cell.bg == theme::LINE_CURSOR
+            && cell.modifier.contains(Modifier::UNDERLINED)));
         assert_eq!(buffer[(0, 1)].symbol(), "2");
     }
 
@@ -1161,9 +1163,9 @@ mod tests {
                 assert_eq!(
                     buffer[(0, row)].bg,
                     if cursor {
-                        theme::AMBER
+                        theme::CYAN
                     } else {
-                        theme::SELECTED
+                        theme::LINE_SELECTION
                     }
                 );
                 assert_eq!(buffer[(2, row)].symbol(), " ");
@@ -1172,9 +1174,9 @@ mod tests {
                     assert_eq!(
                         buffer[(col, row)].bg,
                         if cursor {
-                            theme::SELECTION_FOCUS
+                            theme::LINE_CURSOR
                         } else {
-                            theme::SELECTED
+                            theme::LINE_SELECTION
                         },
                         "cell {col},{row}"
                     );
@@ -1192,10 +1194,10 @@ mod tests {
             .unwrap();
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(0, 3)].fg, theme::AMBER);
-        assert_eq!(buffer[(59, 3)].bg, theme::SELECTED);
+        assert_eq!(buffer[(59, 3)].bg, theme::LINE_SELECTION);
         assert_eq!(buffer[(0, 4)].fg, theme::BASE);
         assert!(buffer[(0, 4)].modifier.contains(Modifier::BOLD));
-        assert_eq!(buffer[(59, 4)].bg, theme::SELECTION_FOCUS);
+        assert_eq!(buffer[(59, 4)].bg, theme::LINE_CURSOR);
 
         for _ in 0..3 {
             preview.handle_key(down);
@@ -1204,9 +1206,10 @@ mod tests {
             .draw(|frame| preview.draw(frame, frame.area()))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(0, 7)].fg, theme::CYAN);
+        assert_eq!(buffer[(0, 7)].fg, theme::BASE);
+        assert_eq!(buffer[(0, 7)].bg, theme::CYAN);
         assert!(buffer[(0, 7)].modifier.contains(Modifier::BOLD));
-        assert_eq!(buffer[(59, 7)].bg, theme::PANEL);
+        assert_eq!(buffer[(59, 7)].bg, theme::LINE_CURSOR);
     }
 
     #[test]
@@ -1228,8 +1231,8 @@ mod tests {
         assert_eq!(preview.location_suffix(), ":2-4 (range clipped at EOF)");
         for row in 0..8 {
             let background = match row {
-                1 => theme::SELECTION_FOCUS,
-                2..=3 => theme::SELECTED,
+                1 => theme::LINE_CURSOR,
+                2..=3 => theme::LINE_SELECTION,
                 _ => Color::Reset,
             };
             assert_eq!(buffer[(39, row)].bg, background);
