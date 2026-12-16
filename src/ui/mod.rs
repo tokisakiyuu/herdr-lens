@@ -5,9 +5,9 @@ mod preview;
 mod references;
 mod theme;
 
-use std::{io, time::Duration};
+use std::{io, path::PathBuf, time::Duration};
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Constraint, Layout, Rect},
@@ -25,7 +25,7 @@ use self::{
     git::GitView,
     help::Help,
     preview::{KittyOutput, Picture},
-    references::References,
+    references::{Action, References},
 };
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -101,65 +101,77 @@ impl App {
                 Event::Key(key) if key.kind != KeyEventKind::Release => key,
                 _ => continue,
             };
-            if matches!(self.tab, Tab::Files)
-                && self.files.as_ref().is_some_and(Files::editing_search)
-            {
-                self.files.as_mut().unwrap().handle_key(key);
-                continue;
-            }
-            if let Some(help) = &mut self.help {
-                match key.code {
-                    KeyCode::Char('?' | 'q') | KeyCode::Esc if key.kind == KeyEventKind::Press => {
-                        self.help = None;
-                    }
-                    _ => help.scroll(key.code),
-                }
-                continue;
-            }
-            if key.code == KeyCode::Char('?') {
-                if key.kind == KeyEventKind::Press {
-                    self.help = Some(Help::default());
-                }
-                continue;
-            }
-            let requested_tab = match key.code {
-                KeyCode::Char('1') => Some(Tab::Refs),
-                KeyCode::Char('2') => Some(Tab::Git),
-                KeyCode::Char('3') => Some(Tab::Files),
-                _ => None,
-            };
-            if let Some(tab) = requested_tab {
-                self.switch_tab(tab);
-                continue;
-            }
-            if matches!(self.tab, Tab::Refs) && self.refs.handle_preview(key) {
-                continue;
-            }
-            self.status = None;
-            if matches!(self.tab, Tab::Files) && self.files.as_mut().unwrap().handle_key(key) {
-                continue;
-            }
-            if matches!(self.tab, Tab::Git) && self.git.as_mut().unwrap().handle_key(key) {
-                continue;
-            }
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => return Ok(()),
-                KeyCode::Char('r') if key.kind == KeyEventKind::Press => self.refresh(),
-                _ if matches!(self.tab, Tab::Refs) => {
-                    self.status = self
-                        .refs
-                        .handle_key(key, self.overlay.capture.snapshot.size());
-                }
-                _ => {}
+            if !self.handle_key(key) {
+                return Ok(());
             }
         }
+    }
+
+    fn handle_key(&mut self, key: KeyEvent) -> bool {
+        if matches!(self.tab, Tab::Files) && self.files.as_ref().is_some_and(Files::editing_search)
+        {
+            self.files.as_mut().unwrap().handle_key(key);
+            return true;
+        }
+        if let Some(help) = &mut self.help {
+            match key.code {
+                KeyCode::Char('?' | 'q') | KeyCode::Esc if key.kind == KeyEventKind::Press => {
+                    self.help = None;
+                }
+                _ => help.scroll(key.code),
+            }
+            return true;
+        }
+        if key.code == KeyCode::Char('?') {
+            if key.kind == KeyEventKind::Press {
+                self.help = Some(Help::default());
+            }
+            return true;
+        }
+        let requested_tab = match key.code {
+            KeyCode::Char('1') => Some(Tab::Refs),
+            KeyCode::Char('2') => Some(Tab::Git),
+            KeyCode::Char('3') => Some(Tab::Files),
+            _ => None,
+        };
+        if let Some(tab) = requested_tab {
+            self.switch_tab(tab);
+            return true;
+        }
+        self.status = None;
+        if matches!(self.tab, Tab::Files) && self.files.as_mut().unwrap().handle_key(key) {
+            return true;
+        }
+        if matches!(self.tab, Tab::Git) && self.git.as_mut().unwrap().handle_key(key) {
+            return true;
+        }
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => return false,
+            KeyCode::Char('r') if key.kind == KeyEventKind::Press => self.refresh(),
+            _ if self.tab == Tab::Refs => {
+                match self
+                    .refs
+                    .handle_key(key, self.overlay.capture.snapshot.size())
+                {
+                    Action::None => {}
+                    Action::Notice(message) => self.status = Some(message),
+                    Action::OpenFile { path, row, col } => self.open_file(path, row, col),
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn open_file(&mut self, path: PathBuf, row: Option<usize>, col: Option<usize>) {
+        self.switch_tab(Tab::Files);
+        self.files.as_mut().unwrap().open_file(path, row, col);
     }
 
     fn switch_tab(&mut self, tab: Tab) {
         if tab == self.tab {
             return;
         }
-        self.refs.close_preview();
         if let Some(files) = &mut self.files {
             files.leave();
         }
@@ -180,7 +192,7 @@ impl App {
 
     fn picture(&self) -> Option<&Picture> {
         match self.tab {
-            Tab::Refs => self.refs.picture(),
+            Tab::Refs => None,
             Tab::Files => self.files.as_ref().and_then(Files::picture),
             Tab::Git => self.git.as_ref().and_then(GitView::picture),
         }
@@ -220,7 +232,7 @@ impl App {
             };
             self.refs.draw(frame, area, &self.overlay.capture, hud_y);
             self.draw_hud(frame, area, hud_y);
-            self.refs.draw_preview(frame, area)
+            None
         } else {
             self.draw_workspace(frame, area)
         };
@@ -373,6 +385,8 @@ fn display_text(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, path::Path};
+
     use crossterm::event::{KeyEvent, KeyModifiers};
     use ratatui::{
         Terminal,
@@ -383,6 +397,113 @@ mod tests {
     use crate::{context::SessionContext, snapshot::parse_frame};
 
     use super::*;
+
+    fn refs_app(text: &str, root: &Path) -> App {
+        App::new(Overlay {
+            binary: "herdr".into(),
+            capture: PaneCapture {
+                context: SessionContext {
+                    cwd: Some(root.to_owned()),
+                    ..SessionContext::default()
+                },
+                snapshot: parse_frame(240, 10, text).unwrap(),
+            },
+            tab: Tab::Refs,
+        })
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        assert!(app.handle_key(KeyEvent::new(code, KeyModifiers::NONE)));
+    }
+
+    fn screen(app: &mut App) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                app.draw(frame);
+            })
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(100)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn opens_ignored_file_uri_in_files_at_its_location_and_restores_the_list() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join(".my file.rs");
+        fs::write(&target, "first\nabcde\nthird\n").unwrap();
+        fs::write(root.path().join("other.rs"), "other").unwrap();
+        fs::write(root.path().join(".gitignore"), ".my file.rs\n").unwrap();
+        let uri = format!("file://localhost{}:2:3", target.display()).replace(' ', "%20");
+        let mut app = refs_app(
+            &format!("\x1b]8;;{uri}\x07Open file\x1b]8;;\x07"),
+            root.path(),
+        );
+        for key in [
+            KeyCode::Char('3'),
+            KeyCode::Char('/'),
+            KeyCode::Char('z'),
+            KeyCode::Enter,
+            KeyCode::Char('1'),
+            KeyCode::Enter,
+        ] {
+            press(&mut app, key);
+        }
+        assert_eq!(app.tab, Tab::Files);
+        assert!(app.files.as_ref().unwrap().hint().contains("q/Esc back"));
+        assert!(screen(&mut app).contains(".my file.rs:2:3"));
+        press(&mut app, KeyCode::Char('r'));
+        assert!(screen(&mut app).contains(".my file.rs:2:3"));
+        press(&mut app, KeyCode::Esc);
+        let listing = screen(&mut app);
+        assert!(listing.contains("▎ .my file.rs"), "{listing}");
+        assert!(listing.contains("all files"));
+        assert!(!listing.contains("No matching files"));
+    }
+
+    #[test]
+    fn opens_external_files_images_and_directories_from_refs() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let code = outside.path().join("external.rs");
+        let image = outside.path().join("image.png");
+        fs::write(&code, "first\nsecond\nthird\n").unwrap();
+        fs::write(root.path().join("local.rs"), "local preview").unwrap();
+        image::DynamicImage::new_rgba8(3, 2).save(&image).unwrap();
+        let mut app = refs_app(
+            &format!(
+                "{}:2\r\nfile://{}\r\nfile://{}/",
+                code.display(),
+                image.display(),
+                outside.path().display()
+            ),
+            root.path(),
+        );
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.tab, Tab::Files);
+        assert!(screen(&mut app).contains("external.rs:2"));
+        press(&mut app, KeyCode::Char('q'));
+        assert!(screen(&mut app).contains("local preview"));
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.tab, Tab::Files);
+        assert!(app.picture().is_some());
+        assert!(screen(&mut app).contains("3 × 2"));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.picture().is_none());
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.tab, Tab::Files);
+        assert!(screen(&mut app).contains("Directory:"));
+    }
 
     #[test]
     fn refs_draws_at_original_coordinates_with_and_without_the_drawer() {

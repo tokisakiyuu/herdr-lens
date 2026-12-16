@@ -1,6 +1,6 @@
 use std::{
     io,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -21,11 +21,17 @@ use crate::{
     snapshot::Snapshot,
 };
 
-use super::{
-    display_text,
-    preview::{Picture, Preview},
-    theme,
-};
+use super::{display_text, theme};
+
+pub(super) enum Action {
+    None,
+    Notice(String),
+    OpenFile {
+        path: PathBuf,
+        row: Option<usize>,
+        col: Option<usize>,
+    },
+}
 
 pub struct References {
     occurrences: Vec<Reference>,
@@ -34,7 +40,6 @@ pub struct References {
     cursor: Position,
     show_list: bool,
     list_focused: bool,
-    preview: Option<Preview>,
 }
 
 impl References {
@@ -67,7 +72,6 @@ impl References {
             cursor: Position::ORIGIN,
             show_list: false,
             list_focused: false,
-            preview: None,
         };
         if !view.occurrences.is_empty() {
             view.jump_to(0);
@@ -90,36 +94,11 @@ impl References {
         *self = next;
     }
 
-    pub fn handle_preview(&mut self, key: KeyEvent) -> bool {
-        let Some(preview) = self.preview.as_mut() else {
-            return false;
-        };
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.preview = None,
-            _ => preview.handle_key(key),
-        }
-        true
-    }
-
-    pub fn close_preview(&mut self) {
-        self.preview = None;
-    }
-
-    pub fn picture(&self) -> Option<&Picture> {
-        self.preview.as_ref().and_then(Preview::picture)
-    }
-
-    pub fn draw_preview(&mut self, frame: &mut Frame, area: Rect) -> Option<Rect> {
-        self.preview
-            .as_mut()
-            .and_then(|preview| preview.draw_popup(frame, area))
-    }
-
     pub fn cursor(&self) -> Position {
         self.cursor
     }
 
-    pub fn handle_key(&mut self, key: KeyEvent, size: (u16, u16)) -> Option<String> {
+    pub fn handle_key(&mut self, key: KeyEvent, size: (u16, u16)) -> Action {
         match key.code {
             KeyCode::Char('v') => {
                 self.show_list = !self.show_list;
@@ -146,30 +125,27 @@ impl References {
             KeyCode::Down | KeyCode::Char('j') if self.list_focused => self.step_list(false),
             KeyCode::Char('y') | KeyCode::Enter if key.kind == KeyEventKind::Press => {
                 let Some(target) = self.current().map(|reference| reference.target.clone()) else {
-                    return Some("Move to a reference first.".into());
+                    return Action::Notice("Move to a reference first.".into());
                 };
                 if key.code == KeyCode::Char('y') {
-                    return Some(match copy_target(target.to_string(), io::stdout().lock()) {
-                        Ok(()) => "Sent target to terminal clipboard.".into(),
-                        Err(error) => format!("Copy failed: {error}"),
-                    });
+                    return Action::Notice(
+                        match copy_target(target.to_string(), io::stdout().lock()) {
+                            Ok(()) => "Sent target to terminal clipboard.".into(),
+                            Err(error) => format!("Copy failed: {error}"),
+                        },
+                    );
                 }
-                match target {
-                    Target::Url(url) => {
-                        return Some(match open_url(&url) {
-                            Ok(()) => format!("Opened {url}"),
-                            Err(error) => format!("Open failed: {error}"),
-                        });
-                    }
-                    Target::File { path, row, col } => match Preview::open(&path, row, col) {
-                        Ok(preview) => self.preview = Some(preview),
-                        Err(error) => return Some(format!("{error} · {}", path.display())),
-                    },
-                }
+                return match target {
+                    Target::Url(url) => Action::Notice(match open_url(&url) {
+                        Ok(()) => format!("Opened {url}"),
+                        Err(error) => format!("Open failed: {error}"),
+                    }),
+                    Target::File { path, row, col } => Action::OpenFile { path, row, col },
+                };
             }
             _ => self.move_cursor(key.code, size),
         }
-        None
+        Action::None
     }
 
     fn move_cursor(&mut self, key: KeyCode, (width, height): (u16, u16)) {

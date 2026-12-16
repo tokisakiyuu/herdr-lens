@@ -76,7 +76,12 @@ pub struct Reference {
 }
 
 static URL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)\bhttps?://[^\s<>"'`“”‘’]+"#).unwrap());
+    LazyLock::new(|| Regex::new(r#"(?i)\b(?:https?|file)://[^\s<>"'`“”‘’]+"#).unwrap());
+
+static FILE_URL_COLON: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r":([0-9]+)(?::([0-9]+))?\z").unwrap());
+static FILE_URL_FRAGMENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\AL([0-9]+)(?:-L[0-9]+)?\z").unwrap());
 
 const LOCATOR: &str = concat!(
     r"(?::(?P<row>[0-9]+)(?::(?P<col>[0-9]+))?",
@@ -121,7 +126,7 @@ fn extract_with_home(
             references.push(Reference {
                 y,
                 columns: start..x,
-                target: Target::Url(url.to_owned()),
+                target: link_target(url),
             });
         }
 
@@ -168,7 +173,7 @@ fn extract_with_home(
             {
                 add(
                     columns(url.start()..url.start() + trimmed.len()),
-                    Target::Url(trimmed.into()),
+                    link_target(trimmed),
                 );
             }
         }
@@ -248,6 +253,66 @@ fn extract_with_home(
 
 fn path_char(c: char) -> bool {
     c.is_alphanumeric() || "_~/.+@-".contains(c)
+}
+
+fn link_target(url: &str) -> Target {
+    file_url_target(url).unwrap_or_else(|| Target::Url(url.to_owned()))
+}
+
+fn file_url_target(url: &str) -> Option<Target> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("file") {
+        return None;
+    }
+    let path_start = rest.find('/')?;
+    let (host, path) = rest.split_at(path_start);
+    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    let (uri_path, fragment) = path.split_once('#').unwrap_or((path, ""));
+    let uri_path = uri_path.split('?').next()?;
+    // Split location suffixes before decoding so encoded delimiters remain in filenames.
+    let (uri_path, row, col) = if let Some(location) = FILE_URL_FRAGMENT.captures(fragment) {
+        (uri_path, Some(line_number(&location[1])?), None)
+    } else if let Some(location) = FILE_URL_COLON.captures(uri_path) {
+        let col = match location.get(2) {
+            Some(col) => Some(line_number(col.as_str())?),
+            None => None,
+        };
+        (
+            &uri_path[..location.get(0)?.start()],
+            Some(line_number(&location[1])?),
+            col,
+        )
+    } else {
+        (uri_path, None, None)
+    };
+    let path = PathBuf::from(percent_decode(uri_path)?);
+    path.is_absolute()
+        .then_some(Target::File { path, row, col })
+}
+
+fn line_number(value: &str) -> Option<usize> {
+    value.parse().ok().filter(|&value| value > 0)
+}
+
+fn percent_decode(value: &str) -> Option<String> {
+    let mut bytes = value.bytes();
+    let mut decoded = Vec::with_capacity(value.len());
+    while let Some(byte) = bytes.next() {
+        let byte = if byte == b'%' {
+            let high = char::from(bytes.next()?).to_digit(16)?;
+            let low = char::from(bytes.next()?).to_digit(16)?;
+            (high * 16 + low) as u8
+        } else {
+            byte
+        };
+        if byte == 0 {
+            return None;
+        }
+        decoded.push(byte);
+    }
+    String::from_utf8(decoded).ok()
 }
 
 fn trim_url(url: &str) -> &str {
@@ -351,6 +416,71 @@ mod tests {
         assert_eq!(refs[0].columns, 4..28);
         assert!(
             refs.iter()
+                .all(|reference| reference.target.kind() == Kind::Url)
+        );
+    }
+
+    #[test]
+    fn decodes_local_file_urls_and_extracts_their_display_spans() {
+        let refs = scan(
+            concat!(
+                "界 (file:///Users/foo/bar.rs), file://localhost/Users/foo/bar.rs\r\n",
+                "file:///path/to/my%20file.rs#L10 file:///path/to/file.rs#L10-L20\r\n",
+                "file:///path/to/file.rs:10:5 FILE://LOCALHOST/%E4%B8%AD%E6%96%87.rs:12\r\n",
+                "file:///a%23L8%3A9+%25.rs",
+            ),
+            &SessionContext::default(),
+            None,
+        );
+        let targets: Vec<_> = refs
+            .iter()
+            .map(|reference| reference.target.to_string())
+            .collect();
+        assert_eq!(
+            targets,
+            [
+                "/Users/foo/bar.rs",
+                "/Users/foo/bar.rs",
+                "/path/to/my file.rs:10",
+                "/path/to/file.rs:10",
+                "/path/to/file.rs:10:5",
+                "/中文.rs:12",
+                "/a#L8:9+%.rs",
+            ]
+        );
+        assert_eq!(refs[0].columns, 4..28);
+        assert_eq!(refs[0].target.kind(), Kind::File);
+        assert_eq!(refs[2].target.kind(), Kind::Location);
+        assert_eq!(
+            refs[4].target,
+            Target::File {
+                path: "/path/to/file.rs".into(),
+                row: Some(10),
+                col: Some(5),
+            }
+        );
+    }
+
+    #[test]
+    fn classifies_osc8_file_targets_and_keeps_remote_or_invalid_uris_as_urls() {
+        let refs = scan(
+            "\x1b]8;;file://localhost/tmp/my%20file.rs#L10-L20\x07界 open\x1b]8;;\x07 file://remote/tmp/file.rs:10 file:///a%00.rs file:///a%XX.rs",
+            &SessionContext::default(),
+            None,
+        );
+        assert_eq!(refs.len(), 4);
+        assert_eq!(refs[0].columns, 0..7);
+        assert_eq!(
+            refs[0].target,
+            Target::File {
+                path: "/tmp/my file.rs".into(),
+                row: Some(10),
+                col: None,
+            }
+        );
+        assert!(
+            refs[1..]
+                .iter()
                 .all(|reference| reference.target.kind() == Kind::Url)
         );
     }

@@ -91,6 +91,7 @@ pub(super) struct Files {
     scan_errors: usize,
     fullscreen: bool,
     preview_path: Option<PathBuf>,
+    preview_location: (Option<usize>, Option<usize>),
     preview: Option<Preview>,
     preview_error: Option<String>,
     notice: Option<String>,
@@ -109,6 +110,7 @@ impl Files {
             scan_errors: 0,
             fullscreen: false,
             preview_path: None,
+            preview_location: (None, None),
             preview: None,
             preview_error: None,
             notice: None,
@@ -125,15 +127,73 @@ impl Files {
 
     pub fn refresh(&mut self) {
         let previous = self.selected_relative().map(Path::to_owned);
+        self.scan();
+        self.select_filtered(previous.as_deref());
+        let path = if self.fullscreen {
+            self.preview_path.clone()
+        } else {
+            self.selected_path()
+        };
+        let (row, col) = if self.fullscreen {
+            self.preview_location
+        } else {
+            (None, None)
+        };
+        self.load_preview(path, row, col);
+    }
+
+    fn scan(&mut self) {
         (self.entries, self.scan_errors) = self
             .root
             .as_deref()
             .map(|root| collect_files(root, self.show_all))
             .unwrap_or_default();
-        self.preview_path = None;
-        self.preview = None;
-        self.preview_error = None;
-        self.select_filtered(previous.as_deref());
+    }
+
+    pub fn open_file(&mut self, mut path: PathBuf, row: Option<usize>, col: Option<usize>) {
+        self.search_before_edit = None;
+        self.notice = None;
+        if let Some(relative) = self.relative_path(&path).filter(|_| path.is_file()) {
+            let listed = |files: &Self| {
+                files
+                    .entries
+                    .binary_search_by(|entry| entry.relative.cmp(&relative))
+                    .is_ok()
+            };
+            if !listed(self) {
+                self.scan();
+                if !listed(self) && !self.show_all {
+                    self.show_all = true;
+                    self.scan();
+                }
+            }
+            self.select_filtered(Some(&relative));
+            if self.selected_relative() != Some(&relative) && listed(self) {
+                self.query.clear();
+                self.select_filtered(Some(&relative));
+            }
+            if self.selected_relative() == Some(&relative) {
+                path = self.selected_path().unwrap();
+            }
+        }
+        self.fullscreen = true;
+        self.load_preview(Some(path), row, col);
+    }
+
+    fn relative_path(&self, path: &Path) -> Option<PathBuf> {
+        let root = self.root.as_deref()?;
+        if let Ok(relative) = path.strip_prefix(root)
+            && !relative
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+        {
+            return Some(relative.to_owned());
+        }
+        path.canonicalize()
+            .ok()?
+            .strip_prefix(root.canonicalize().ok()?)
+            .ok()
+            .map(Path::to_owned)
     }
 
     fn selected_relative(&self) -> Option<&Path> {
@@ -146,6 +206,7 @@ impl Files {
     fn apply_filter(&mut self) {
         let selected = self.selected_relative().map(Path::to_owned);
         self.select_filtered(selected.as_deref());
+        self.update_preview();
     }
 
     fn select_filtered(&mut self, selected: Option<&Path>) {
@@ -157,26 +218,38 @@ impl Files {
         });
         self.list
             .select(index.or_else(|| (!self.visible.is_empty()).then_some(0)));
-        self.update_preview();
+    }
+
+    fn selected_path(&self) -> Option<PathBuf> {
+        self.selected_relative()
+            .zip(self.root.as_ref())
+            .map(|(rel, root)| root.join(rel))
     }
 
     fn update_preview(&mut self) {
-        let path = self
-            .selected_relative()
-            .zip(self.root.as_ref())
-            .map(|(rel, root)| root.join(rel));
-        if self.preview_path == path {
-            return;
+        let path = self.selected_path();
+        if self.preview_path != path {
+            self.load_preview(path, None, None);
         }
+    }
+
+    fn load_preview(&mut self, path: Option<PathBuf>, row: Option<usize>, col: Option<usize>) {
         self.preview = None;
         self.preview_error = None;
         if let Some(path) = &path {
-            match Preview::open(path, None, None) {
-                Ok(preview) => self.preview = Some(preview),
-                Err(error) => self.preview_error = Some(error.to_string()),
+            if path.is_dir() {
+                self.preview_error = Some(format!("Directory: {}", path.display()));
+            } else {
+                match Preview::open(path, row, col) {
+                    Ok(preview) => self.preview = Some(preview),
+                    Err(error) => {
+                        self.preview_error = Some(format!("{error} · {}", path.display()))
+                    }
+                }
             }
         }
         self.preview_path = path;
+        self.preview_location = (row, col);
     }
 
     fn step(&mut self, forward: bool) {
@@ -196,7 +269,10 @@ impl Files {
     }
 
     pub fn leave(&mut self) {
-        self.fullscreen = false;
+        if self.fullscreen {
+            self.fullscreen = false;
+            self.update_preview();
+        }
         self.notice = None;
     }
 
@@ -246,7 +322,7 @@ impl Files {
 
         if self.fullscreen {
             match key.code {
-                KeyCode::Esc | KeyCode::Char('q' | 'z') | KeyCode::Enter => self.fullscreen = false,
+                KeyCode::Esc | KeyCode::Char('q' | 'z') | KeyCode::Enter => self.leave(),
                 _ => {
                     if let Some(preview) = &mut self.preview {
                         preview.handle_key(key);

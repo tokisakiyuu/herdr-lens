@@ -20,7 +20,7 @@ File targets copy as resolved paths with an optional `:row:col` suffix.
 | `Tab` / `Shift+Tab` | Jump forward or back through references |
 | `f` / `v` | Switch focus / toggle the reference list |
 | `y` | Copy the selected target via OSC 52 |
-| `Enter` | Open an HTTP(S) URL or preview a local text or image file |
+| `Enter` | Open an HTTP(S) URL or jump to a local file preview in Files |
 | `r` | Recapture the original pane and its session metadata |
 | `q` / `Esc` | Close the preview or overlay |
 
@@ -50,8 +50,10 @@ confirm the filter, or `Esc` to cancel or clear it. Press `.` to include hidden
 and ignored files, `r` to rescan, and `y` to copy the selected path. Press
 `Enter` or `z` to expand the preview and `q` or `Esc` to return to the list.
 
-Text previews show syntax highlighting and line numbers. In an expanded
-preview or a Refs popup, use `j`/`k` to scroll, `Ctrl+d`/`Ctrl+u` for half
+Refs opens local paths and `file://` links in the Files preview. Line and
+column references jump to their location, including links to files outside
+the project. Text previews show syntax highlighting and line numbers. In an
+expanded preview, use `j`/`k` to scroll, `Ctrl+d`/`Ctrl+u` for half
 pages, `g`/`G` to jump to the ends, and `h`/`l` to scroll horizontally.
 Text previews support UTF-8 files up to 4 MiB. Image previews support PNG,
 JPEG, GIF, WebP, BMP, and ICO up to 32 MiB and 16 megapixels. Animated images
