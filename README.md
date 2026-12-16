@@ -1,7 +1,7 @@
 # rimuru-tui
 
 Rimuru Harness opens a Herdr overlay for the focused pane. The header shows
-the detected agent, its status, the project directory, and the Git branch
+the detected agent, its status, and the Git branch
 when available. Press `1`, `2`, or `3` to switch between Refs, Git, and Files.
 Press `?` to open keyboard help and `?`, `Esc`, or `q` to close it. While
 editing a Files search, `?` is part of the query.
@@ -106,7 +106,7 @@ the target range and moves the cursor to its first line.
 Line selections and comments are queued locally in the current Rimuru
 session. Press `Enter` in a comment editor to save the card. Press `c` again
 to edit it. Removing a selection also removes its queued comment. The file
-tree marks queued files with `●`, and the header shows the item count.
+tree marks queued files with `●`, and the bottom status line shows the item count.
 
 From any tab, press `S`, `Ctrl+s`, or `Space s` outside an editor to insert all items
 into the original Agent input and close Rimuru. The batch is sorted by

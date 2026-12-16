@@ -51,7 +51,7 @@ impl Picture {
         })
     }
 
-    pub(super) fn information(&self) -> String {
+    pub(in crate::ui) fn information(&self) -> String {
         let format = self.format.extensions_str()[0].to_ascii_uppercase();
         let size = if self.file_size < 1024 {
             format!("{} B", self.file_size)

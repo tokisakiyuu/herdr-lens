@@ -430,7 +430,6 @@ impl App {
             Constraint::Length(1),
         ])
         .areas(area);
-        let context = &self.overlay.capture.context;
         theme::paint(frame, area, theme::BASE);
         theme::paint(frame, header, theme::BAR);
         let mut spans = vec![Span::styled(
@@ -438,59 +437,62 @@ impl App {
             Style::new().fg(theme::GREEN).bold(),
         )];
         spans.extend(self.tab_spans());
-        if let Some(files) = &self.files {
-            spans.push(review_badge(files.queued_count()));
-        }
-        if let Some(path) = context
-            .git_root
-            .as_deref()
-            .or_else(|| context.working_dir())
-        {
-            let branch = context
-                .git_branch
-                .as_ref()
-                .map(|branch| format!("  ·  {branch}"))
-                .unwrap_or_default();
-            spans.push(Span::styled(
-                display_text(&format!("  {}{branch}", path.display())),
-                Style::new().fg(theme::TEXT),
-            ));
+        if let Some(branch) = &self.overlay.capture.context.git_branch {
+            spans.push(Span::raw(format!(" · {}", display_text(branch))));
         }
         frame.render_widget(Line::from(spans), header);
 
-        let (hint, notice, image_area) = if self.tab == Tab::Files {
+        let (left, image_area) = if self.tab == Tab::Files {
             let files = self.files.as_mut().unwrap();
             let image_area = files.draw(frame, body);
-            let hint = if files.editing_search() || files.editing_comment() {
-                files.hint()
-            } else {
-                format!("Space menu · ? help · {}", files.hint())
+            let left = match self.status.as_deref().or(files.status()) {
+                Some(notice) => status_notice(notice),
+                None => files.status_line(),
             };
-            (hint, files.status(), image_area)
+            (left, image_area)
         } else {
             let git = self.git.as_mut().unwrap();
             let image_area = git.draw(frame, body);
-            (
-                format!("Space menu · ? help · {}", git.hint()),
-                git.status(),
-                image_area,
-            )
+            let left = match self.status.as_deref().or(git.status()) {
+                Some(notice) => status_notice(notice),
+                None => Line::raw(git.status_line()),
+            };
+            (left, image_area)
         };
         theme::paint(frame, footer, theme::BAR);
-        let mut spans = Vec::with_capacity(2);
-        if let Some(notice) = self.status.as_deref().or(notice) {
-            spans.push(Span::styled(
-                format!(" {}  ", display_text(notice)),
-                Style::new().fg(theme::CYAN),
-            ));
-        }
-        spans.push(Span::styled(
-            format!(" {hint}"),
-            Style::new().fg(theme::TEXT),
-        ));
-        frame.render_widget(Line::from(spans), footer);
+        let count = self.files.as_ref().map_or(0, Files::queued_count);
+        let space = Span::styled(" Space ", Style::new().fg(theme::BLUE).bold());
+        let review = Span::styled(
+            format!(" Review {count} "),
+            Style::new().fg(theme::AMBER).bold(),
+        );
+        let right = if count > 0 && space.width() + review.width() <= usize::from(footer.width) {
+            Line::from(vec![review, space])
+        } else {
+            Line::from(space)
+        };
+        let right_width = right.width().min(usize::from(footer.width)) as u16;
+        let split = footer.width - right_width;
+        frame.render_widget(
+            left,
+            Rect {
+                width: split.saturating_sub(1),
+                ..footer
+            },
+        );
+        frame.render_widget(
+            right,
+            Rect::new(footer.x + split, footer.y, right_width, footer.height),
+        );
         image_area
     }
+}
+
+fn status_notice(notice: &str) -> Line<'static> {
+    Line::styled(
+        format!(" {}", display_text(notice)),
+        Style::new().fg(theme::CYAN),
+    )
 }
 
 fn review_badge(count: usize) -> Span<'static> {
@@ -585,13 +587,6 @@ mod tests {
             press(&mut app, key);
         }
         assert_eq!(app.tab, Tab::Files);
-        assert!(
-            app.files
-                .as_ref()
-                .unwrap()
-                .hint()
-                .contains("Esc clear/back")
-        );
         assert!(screen(&mut app).contains(".my file.rs:2:3"));
         press(&mut app, KeyCode::Char('r'));
         assert!(screen(&mut app).contains(".my file.rs:2:3"));
@@ -724,6 +719,105 @@ mod tests {
     }
 
     #[test]
+    fn workspace_status_shows_branch_modes_and_right_aligned_review_count() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("src")).unwrap();
+        fs::write(root.path().join("src/code.rs"), "first\nsecond\nthird").unwrap();
+        let mut app = refs_app("src/code.rs:2", root.path());
+        app.overlay.capture.context.agent = Some("agy".into());
+        app.overlay.capture.context.agent_status = Some("idle".into());
+        app.overlay.capture.context.git_branch = Some("main".into());
+        press(&mut app, KeyCode::Enter);
+
+        let status = screen(&mut app);
+        let header = status.lines().next().unwrap();
+        assert!(
+            header.contains("agy·idle") && header.contains("3 Files") && header.contains("· main")
+        );
+        assert!(!header.contains(root.path().to_str().unwrap()));
+        assert!(!header.contains("Review"));
+        let footer = status.lines().last().unwrap();
+        assert!(footer.starts_with(" src/code.rs · Ln 2/3 · 1 sel"));
+        assert!(footer.ends_with(" Review 1  Space "));
+        assert!(!footer.contains("Esc") && !footer.contains("j/k") && !footer.contains("? help"));
+
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Down);
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                app.draw(frame);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let footer: String = buffer.content()[1900..]
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(footer.starts_with(" VISUAL  src/code.rs · Ln 3/3 · 1 sel"));
+        let review_column = footer.chars().position(|ch| ch == 'R').unwrap() as u16;
+        assert_eq!(buffer[(review_column, 19)].fg, theme::AMBER);
+        assert_eq!(buffer[(1, 19)].fg, theme::AMBER);
+        assert_eq!(buffer[(60, 19)].bg, theme::BAR);
+
+        press(&mut app, KeyCode::Char('c'));
+        terminal
+            .draw(|frame| {
+                app.draw(frame);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let footer: String = buffer.content()[1900..]
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(footer.starts_with(" COMMENT  src/code.rs · Ln 3/3 · 1 sel"));
+        assert_eq!(buffer[(1, 19)].fg, theme::CYAN);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('a'));
+        let notice = screen(&mut app);
+        let footer = notice.lines().last().unwrap();
+        assert!(
+            footer.starts_with(" Selections are queued") && footer.ends_with(" Review 1  Space ")
+        );
+        press(&mut app, KeyCode::Char('2'));
+        let git = screen(&mut app);
+        assert!(git.lines().last().unwrap().ends_with(" Review 1  Space "));
+        assert!(!git.lines().next().unwrap().contains("Review"));
+    }
+
+    #[test]
+    fn files_status_shows_tree_filter_and_image_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("code.rs"), "").unwrap();
+        image::DynamicImage::new_rgba8(4, 2)
+            .save(root.path().join("pic.png"))
+            .unwrap();
+        let mut app = refs_app("", root.path());
+        press(&mut app, KeyCode::Char('3'));
+        let tree = screen(&mut app);
+        let footer = tree.lines().last().unwrap();
+        assert!(footer.starts_with(" code.rs · 2 files") && footer.ends_with(" Space "));
+        assert!(!footer.contains("Review"));
+        for ch in "/pic".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        assert!(
+            screen(&mut app)
+                .lines()
+                .last()
+                .unwrap()
+                .starts_with(" /pic · 1/2")
+        );
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
+        let image = screen(&mut app);
+        let footer = image.lines().last().unwrap();
+        assert!(footer.starts_with(" pic.png · 4 × 2  ·  PNG"), "{footer}");
+        assert!(footer.contains(" B"));
+    }
+
+    #[test]
     fn inline_review_captures_input_and_queues_comments_between_code_lines() {
         let root = tempfile::tempdir().unwrap();
         fs::write(
@@ -733,7 +827,7 @@ mod tests {
         .unwrap();
         let mut app = refs_app("code.rs:2-3", root.path());
         press(&mut app, KeyCode::Enter);
-        assert!(screen(&mut app).contains("Review: 1"));
+        assert!(screen(&mut app).contains("Review 1"));
         press(&mut app, KeyCode::Char('a'));
         assert!(screen(&mut app).contains("Selections are queued"));
 
@@ -774,7 +868,7 @@ mod tests {
         press(&mut app, KeyCode::Char('x'));
         let removed = screen(&mut app);
         assert!(!removed.contains("Comment queued"));
-        assert!(removed.contains("Review: 0"));
+        assert!(!removed.contains("Review "));
     }
 
     #[test]
@@ -869,7 +963,7 @@ mod tests {
             press(&mut app, code);
         }
         let tree = screen(&mut app);
-        assert!(tree.contains("Review: 5"), "{tree}");
+        assert!(tree.contains("Review 5"), "{tree}");
         assert!(tree.contains("● a.rs") && tree.contains("● z.rs"), "{tree}");
 
         press(&mut app, KeyCode::Char('/'));

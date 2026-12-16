@@ -29,8 +29,6 @@ pub(super) use self::kitty::{KittyOutput, Picture};
 pub(super) use self::rows::wrap_comment;
 pub(super) use self::text::Selection;
 
-pub(super) const SCROLL_KEYS: &str = "hjkl scroll · Ctrl+d/u page · g/G ends";
-
 pub(super) struct Preview {
     title: String,
     content: Content,
@@ -94,6 +92,13 @@ impl Preview {
 
     pub fn is_text(&self) -> bool {
         matches!(self.content, Content::Text(_))
+    }
+
+    pub fn text_progress(&self) -> Option<(usize, usize, usize, bool)> {
+        match &self.content {
+            Content::Text(text) => Some(text.progress()),
+            Content::Image(_) => None,
+        }
     }
 
     pub fn editing_comment(&self) -> bool {

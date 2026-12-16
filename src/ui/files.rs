@@ -18,7 +18,7 @@ use crate::{context::SessionContext, copy_target, refs::FileLocation};
 
 use super::{
     comment, display_text,
-    preview::{Picture, Preview, SCROLL_KEYS, Selection},
+    preview::{Picture, Preview, Selection},
     theme,
 };
 
@@ -681,18 +681,64 @@ impl Files {
         }
     }
 
-    pub fn hint(&self) -> String {
-        if self.editing_comment() {
-            "Enter save · Esc cancel · ←/→ edit".into()
-        } else if self.fullscreen && self.preview.as_ref().is_some_and(Preview::is_text) {
-            "v select · x/d remove · [/] jump · c comment · q tree · Esc clear/back".into()
-        } else if self.fullscreen {
-            format!("a cite · c comment · {SCROLL_KEYS} · y copy path · q/Esc back")
-        } else if self.editing_search() {
-            "Enter confirm · Esc cancel · ↑↓ select".into()
-        } else {
-            "j/k select · h/l tree · Enter/z open · a cite · c comment · / search · . hidden · y copy · r refresh".into()
+    pub fn status_line(&self) -> Line<'static> {
+        if !self.fullscreen {
+            let total = self.tree.file_count;
+            let text = if self.editing_search() || !self.query.is_empty() {
+                format!(
+                    " /{} · {}/{}",
+                    display_text(&self.query),
+                    self.visible_file_count(),
+                    total
+                )
+            } else if let Some(path) = self.selected_relative() {
+                format!(" {} · {total} files", display_text(&path.to_string_lossy()))
+            } else {
+                format!(" {total} files")
+            };
+            return Line::raw(text);
         }
+
+        let mut spans = Vec::new();
+        let progress = self.preview.as_ref().and_then(Preview::text_progress);
+        if self.editing_comment() {
+            spans.push(Span::styled(
+                " COMMENT ",
+                Style::new().fg(theme::CYAN).bold(),
+            ));
+        } else if progress.is_some_and(|(_, _, _, visual)| visual) {
+            spans.push(Span::styled(
+                " VISUAL ",
+                Style::new().fg(theme::AMBER).bold(),
+            ));
+        }
+        if let Some(path) = &self.preview_path {
+            let relative = self
+                .root
+                .as_ref()
+                .and_then(|root| path.strip_prefix(root).ok())
+                .unwrap_or_else(|| path.file_name().map_or(path.as_path(), Path::new));
+            spans.push(Span::raw(format!(
+                " {}",
+                display_text(&relative.to_string_lossy())
+            )));
+        }
+        if let Some((line, total, selections, _)) = progress {
+            spans.push(Span::raw(format!(" · Ln {line}/{total}")));
+            if selections > 0 {
+                spans.push(Span::raw(format!(" · {selections} sel")));
+            }
+        } else if let Some(picture) = self.picture() {
+            spans.push(Span::raw(format!(" · {}", picture.information())));
+        }
+        Line::from(spans)
+    }
+
+    fn visible_file_count(&self) -> usize {
+        self.visible
+            .iter()
+            .filter(|&&index| !self.tree.nodes[index].directory)
+            .count()
     }
 
     pub fn picture(&self) -> Option<&Picture> {
@@ -712,12 +758,7 @@ impl Files {
         let count = if self.query.trim().is_empty() {
             total.to_string()
         } else {
-            let matches = self
-                .visible
-                .iter()
-                .filter(|&&index| !self.tree.nodes[index].directory)
-                .count();
-            format!("{matches}/{total}")
+            format!("{}/{total}", self.visible_file_count())
         };
         let visibility = if self.show_all { " · all files" } else { "" };
         let errors = self.tree.errors;

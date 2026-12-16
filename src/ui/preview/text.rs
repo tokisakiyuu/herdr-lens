@@ -294,6 +294,15 @@ impl TextPreview {
         self.lock_visual();
     }
 
+    pub(super) fn progress(&self) -> (usize, usize, usize, bool) {
+        (
+            self.cursor + 1,
+            self.starts.len(),
+            self.selections.len(),
+            self.visual.is_some(),
+        )
+    }
+
     pub(super) fn has_line_selection(&self) -> bool {
         self.visual.is_some() || !self.selections.is_empty()
     }

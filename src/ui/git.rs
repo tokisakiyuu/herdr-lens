@@ -18,7 +18,7 @@ use crate::{
 
 use super::{
     display_text,
-    preview::{Picture, Preview, SCROLL_KEYS},
+    preview::{Picture, Preview},
     theme,
 };
 
@@ -215,13 +215,14 @@ impl GitView {
         }
     }
 
-    pub fn hint(&self) -> String {
-        if self.fullscreen {
-            return format!(
-                "{SCROLL_KEYS} · [/] hunks · o Files · y copy · r refresh · q/Esc back"
-            );
-        }
-        "j/k select · Enter/z expand · [/] hunks · o Files · y copy · r refresh".into()
+    pub fn status_line(&self) -> String {
+        self.selected().map_or_else(String::new, |change| {
+            format!(
+                " {} · {} changes",
+                display_text(&change.path.to_string_lossy()),
+                self.changes.len()
+            )
+        })
     }
 
     pub fn status(&self) -> Option<&str> {
