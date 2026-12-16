@@ -73,15 +73,23 @@ TOML, TypeScript, TSX, JSX, Rust, and Dockerfiles. In an expanded preview, use
 `j`/`k` to scroll, `Ctrl+d`/`Ctrl+u` for half
 pages, `g`/`G` to jump to the ends, and `h`/`l` to scroll horizontally.
 
-In an expanded text preview, `j`/`k` and the arrow keys move the line cursor.
-Press `Space` to toggle the current line, or `v`/`V` to anchor a range.
-Move the cursor to adjust the range, then press `v` again to lock it.
-`Esc` clears selected lines before returning to the tree.
+In an expanded text preview, a Refs or Git jump with a line number selects
+the target range and moves the cursor to its first line.
 
-Press `c` with lines selected to write a comment. `Enter` inserts text such
-as `@src/main.rs:37-40 Review this branch` into the original pane's agent
-input and leaves it ready for you to send. `Esc` closes the comment editor
-and keeps the selected lines.
+| Key | Code review action |
+| --- | --- |
+| `Space` / `x` | Space adds the current line or removes its selection. x removes the selection under the cursor |
+| `v` / `V` | Start a visual range. Move the cursor, then press v again to lock the range and keep earlier selections |
+| `[` / `]` | Jump to the previous or next selection |
+| `a` | Attach the selection under the cursor, or all selections in source order if the cursor is outside them |
+| `c` | Edit a comment directly below the current selection or the only selection. An active visual range locks first |
+| `Esc` | Cancel the comment editor or visual range first, then clear selections, then return to the tree |
+
+Press `Enter` in the inline editor to insert text such as
+`@src/main.rs:37-40 Review this branch` into the original pane's agent input.
+The input stays ready for you to send. The submitted comment stays between
+the selected code and the following line. Press `c` again to edit it.
+Removing its selection also removes the displayed comment.
 
 Text previews support UTF-8 files up to 4 MiB. Image previews support PNG,
 JPEG, GIF, WebP, BMP, and ICO up to 32 MiB and 16 megapixels. Animated images

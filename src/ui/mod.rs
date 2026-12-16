@@ -22,7 +22,6 @@ use unicode_width::UnicodeWidthStr;
 use crate::{Overlay, PaneCapture, refs::FileLocation};
 
 use self::{
-    comment::{Comment, Outcome},
     files::Files,
     git::GitView,
     help::Help,
@@ -47,7 +46,6 @@ pub struct App {
     git: Option<GitView>,
     status: Option<String>,
     help: Option<Help>,
-    comment: Option<Comment>,
 }
 
 impl App {
@@ -62,7 +60,6 @@ impl App {
             git: None,
             status: None,
             help: None,
-            comment: None,
         };
         app.switch_tab(startup);
         app
@@ -112,21 +109,6 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> bool {
-        if let Some(comment) = &mut self.comment {
-            let context = &self.overlay.capture.context;
-            match comment.handle_key(key, |text| {
-                comment::send_to_pane(&self.overlay.binary, &context.pane_id, text)
-            }) {
-                Outcome::Editing => {}
-                Outcome::Cancelled => self.comment = None,
-                Outcome::Sent(label) => {
-                    self.comment = None;
-                    self.files.as_mut().unwrap().clear_selection();
-                    self.status = Some(format!("Sent comment on {label} to agent input."));
-                }
-            }
-            return true;
-        }
         if matches!(self.tab, Tab::Files) && self.files.as_ref().is_some_and(Files::editing_search)
         {
             self.files.as_mut().unwrap().handle_key(key);
@@ -140,6 +122,24 @@ impl App {
                 _ => help.scroll(key.code),
             }
             return true;
+        }
+        if self.tab == Tab::Files {
+            let context = &self.overlay.capture.context;
+            let base = context
+                .git_root
+                .as_deref()
+                .or_else(|| context.working_dir());
+            if self
+                .files
+                .as_mut()
+                .unwrap()
+                .handle_review_key(key, base, |text| {
+                    comment::send_to_pane(&self.overlay.binary, &context.pane_id, text)
+                })
+            {
+                self.status = None;
+                return true;
+            }
         }
         if key.code == KeyCode::Char('?') {
             if key.kind == KeyEventKind::Press {
@@ -158,23 +158,8 @@ impl App {
             return true;
         }
         self.status = None;
-        if self.tab == Tab::Files {
-            let files = self.files.as_mut().unwrap();
-            if key.code == KeyCode::Char('c')
-                && key.kind == KeyEventKind::Press
-                && let Some((path, range)) = files.comment_target()
-            {
-                let context = &self.overlay.capture.context;
-                let base = context
-                    .git_root
-                    .as_deref()
-                    .or_else(|| context.working_dir());
-                self.comment = Some(Comment::new(path, base, range));
-                return true;
-            }
-            if files.handle_key(key) {
-                return true;
-            }
+        if self.tab == Tab::Files && self.files.as_mut().unwrap().handle_key(key) {
+            return true;
         }
         if self.tab == Tab::Git {
             let git = self.git.as_mut().unwrap();
@@ -283,10 +268,6 @@ impl App {
             help.draw(frame);
             return None;
         }
-        if let Some(comment) = &self.comment {
-            comment.draw(frame);
-            return None;
-        }
         image_area
     }
 
@@ -390,7 +371,7 @@ impl App {
         let (hint, notice, image_area) = if self.tab == Tab::Files {
             let files = self.files.as_mut().unwrap();
             let image_area = files.draw(frame, body);
-            let hint = if files.editing_search() {
+            let hint = if files.editing_search() || files.editing_comment() {
                 files.hint()
             } else {
                 format!("? help · {}", files.hint())
@@ -514,6 +495,7 @@ mod tests {
         press(&mut app, KeyCode::Char('r'));
         assert!(screen(&mut app).contains(".my file.rs:2:3"));
         press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
         let listing = screen(&mut app);
         assert!(listing.contains("▎   .my file.rs"), "{listing}");
         assert!(listing.contains("all files"));
@@ -605,80 +587,108 @@ mod tests {
         assert_eq!(app.tab, Tab::Files);
         assert!(screen(&mut app).contains("code.rs:1"));
         press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
         assert!(screen(&mut app).contains("▎       code.rs"));
     }
 
     #[test]
-    fn files_escape_clears_manual_selection_before_returning_to_the_tree() {
+    fn files_escape_clears_link_selection_before_returning_to_the_tree() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("code.rs"), "first\nsecond\nthird").unwrap();
         let mut app = refs_app("code.rs:2", root.path());
         press(&mut app, KeyCode::Enter);
-        press(&mut app, KeyCode::Char(' '));
-        assert_eq!(
-            app.files.as_ref().unwrap().comment_target().unwrap().1,
-            (2, 2)
-        );
+        assert!(screen(&mut app).contains("2 ┃second"));
         press(&mut app, KeyCode::Esc);
-        assert!(app.files.as_ref().unwrap().comment_target().is_none());
-        assert!(
-            app.files
-                .as_ref()
-                .unwrap()
-                .hint()
-                .contains("Esc clear/back")
-        );
+        assert!(!screen(&mut app).contains("2 ┃second"));
+        assert!(!screen(&mut app).contains("Files (1)"));
         press(&mut app, KeyCode::Esc);
         assert!(screen(&mut app).contains("Files (1)"));
     }
 
     #[test]
-    fn comment_modal_captures_global_keys_and_sends_only_text_to_the_source_pane() {
+    fn inline_review_captures_input_sends_to_source_pane_and_splits_code() {
         use std::os::unix::fs::PermissionsExt;
 
         let root = tempfile::tempdir().unwrap();
-        let file = root.path().join("code.rs");
-        fs::write(&file, "first\nsecond\nthird").unwrap();
+        fs::write(
+            root.path().join("code.rs"),
+            "first\nsecond\nthird\nfourth\nfifth",
+        )
+        .unwrap();
         let fake = root.path().join("test-herdr");
         fs::write(&fake, b"#!/bin/sh\nprintf '%s\\000' \"$@\" > \"$0.args\"\n").unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut app = refs_app("code.rs:2", root.path());
+        let args = root.path().join("test-herdr.args");
+        let mut app = refs_app("code.rs:2-3", root.path());
         app.overlay.binary = fake.into_os_string();
         app.overlay.capture.context.pane_id = "w3:p7".into();
         press(&mut app, KeyCode::Enter);
-        press(&mut app, KeyCode::Char('v'));
-        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(
+            fs::read(&args).unwrap(),
+            b"pane\0send-text\0w3:p7\0@code.rs:2-3 \0"
+        );
+
         press(&mut app, KeyCode::Char('c'));
-        assert!(screen(&mut app).contains("Comment · code.rs:2-3"));
+        let editing = screen(&mut app);
+        let rows: Vec<_> = editing.lines().collect();
+        let anchor = rows
+            .iter()
+            .position(|line| line.contains("3 ┃third"))
+            .unwrap();
+        assert!(
+            rows[anchor + 1].contains("Comment · code.rs:2-3"),
+            "{editing}"
+        );
+        assert!(rows[anchor + 5].contains("4  fourth"), "{editing}");
         press(&mut app, KeyCode::Char('舍'));
         press(&mut app, KeyCode::Esc);
-        assert!(app.comment.is_none());
-        assert_eq!(
-            app.files.as_ref().unwrap().comment_target().unwrap().1,
-            (2, 3)
-        );
-        let args = root.path().join("test-herdr.args");
-        assert!(!args.exists());
+        assert!(!app.files.as_ref().unwrap().editing_comment());
+        assert!(screen(&mut app).contains("3 ┃third"));
 
         press(&mut app, KeyCode::Char('c'));
         for ch in "123q?r 检查".chars() {
             press(&mut app, KeyCode::Char(ch));
         }
-        assert!(app.comment.is_some());
+        assert!(app.files.as_ref().unwrap().editing_comment());
         assert_eq!(app.tab, Tab::Files);
         assert!(app.help.is_none());
         press(&mut app, KeyCode::Enter);
-        assert!(app.comment.is_none());
-        assert!(app.files.as_ref().unwrap().comment_target().is_none());
+        assert!(!app.files.as_ref().unwrap().editing_comment());
         assert_eq!(
-            app.status.as_deref(),
+            app.files.as_ref().unwrap().status(),
             Some("Sent comment on code.rs:2-3 to agent input.")
         );
-        let args = fs::read(args).unwrap();
         assert_eq!(
-            args,
+            fs::read(&args).unwrap(),
             "pane\0send-text\0w3:p7\0@code.rs:2-3 123q?r 检查 \0".as_bytes()
         );
+        press(&mut app, KeyCode::Char('r'));
+        let saved = screen(&mut app);
+        let rows: Vec<_> = saved.lines().collect();
+        let anchor = rows
+            .iter()
+            .position(|line| line.contains("3 ┃third"))
+            .unwrap();
+        assert!(rows[anchor + 1].contains("Comment sent · :2-3"), "{saved}");
+        assert!(rows[anchor + 2].contains("123q?r 检"), "{saved}");
+        assert!(rows[anchor + 4].contains("4  fourth"), "{saved}");
+
+        for code in [
+            KeyCode::Char('g'),
+            KeyCode::Char(' '),
+            KeyCode::Char('G'),
+            KeyCode::Char('a'),
+        ] {
+            press(&mut app, code);
+        }
+        assert_eq!(
+            fs::read(&args).unwrap(),
+            b"pane\0send-text\0w3:p7\0@code.rs:1 @code.rs:2-3 \0"
+        );
+        press(&mut app, KeyCode::Char('['));
+        press(&mut app, KeyCode::Char('x'));
+        assert!(!screen(&mut app).contains("Comment sent"));
     }
 
     #[test]

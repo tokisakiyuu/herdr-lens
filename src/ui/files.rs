@@ -17,8 +17,8 @@ use ratatui::{
 use crate::{context::SessionContext, copy_target, refs::FileLocation};
 
 use super::{
-    display_text,
-    preview::{Picture, Preview, SCROLL_KEYS},
+    comment, display_text,
+    preview::{Picture, Preview, SCROLL_KEYS, Selection},
     theme,
 };
 
@@ -170,6 +170,7 @@ pub(super) struct Files {
     preview_location: FileLocation,
     preview: Option<Preview>,
     preview_error: Option<String>,
+    reviews: HashMap<PathBuf, Vec<Selection>>,
     notice: Option<String>,
 }
 
@@ -190,6 +191,7 @@ impl Files {
             preview_location: FileLocation::default(),
             preview: None,
             preview_error: None,
+            reviews: HashMap::new(),
             notice: None,
         }
     }
@@ -218,7 +220,7 @@ impl Files {
         } else {
             FileLocation::default()
         };
-        self.load_preview(path, location);
+        self.load_preview(path, location, false);
     }
 
     fn scan(&mut self) {
@@ -272,7 +274,7 @@ impl Files {
             }
         }
         self.fullscreen = true;
-        self.load_preview(Some(path), location);
+        self.load_preview(Some(path), location, true);
     }
 
     fn relative_path(&self, path: &Path) -> Option<PathBuf> {
@@ -370,11 +372,20 @@ impl Files {
     fn update_preview(&mut self) {
         let path = self.selected_path();
         if self.preview_path != path {
-            self.load_preview(path, FileLocation::default());
+            self.load_preview(path, FileLocation::default(), false);
         }
     }
 
-    fn load_preview(&mut self, path: Option<PathBuf>, location: FileLocation) {
+    fn load_preview(&mut self, path: Option<PathBuf>, location: FileLocation, jump: bool) {
+        if let Some(old_path) = &self.preview_path
+            && let Some(review) = self
+                .preview
+                .take()
+                .and_then(|mut preview| preview.take_review())
+            && (!review.is_empty() || path.as_ref() == Some(old_path))
+        {
+            self.reviews.insert(old_path.clone(), review);
+        }
         self.preview = None;
         self.preview_error = None;
         if let Some(path) = &path {
@@ -382,7 +393,14 @@ impl Files {
                 self.preview_error = Some(format!("Directory: {}", path.display()));
             } else {
                 match Preview::open(path, location) {
-                    Ok(preview) => self.preview = Some(preview),
+                    Ok(mut preview) => {
+                        if preview.is_text()
+                            && let Some(review) = self.reviews.remove(path)
+                        {
+                            preview.restore_review(review, jump);
+                        }
+                        self.preview = Some(preview);
+                    }
                     Err(error) => {
                         self.preview_error = Some(format!("{error} · {}", path.display()))
                     }
@@ -409,18 +427,56 @@ impl Files {
         self.search_before_edit.is_some()
     }
 
-    pub fn comment_target(&self) -> Option<(&Path, (usize, usize))> {
-        if !self.fullscreen {
-            return None;
-        }
-        Some((
-            self.preview_path.as_deref()?,
-            self.preview.as_ref()?.selected_range()?,
-        ))
+    pub fn editing_comment(&self) -> bool {
+        self.fullscreen && self.preview.as_ref().is_some_and(Preview::editing_comment)
     }
 
-    pub fn clear_selection(&mut self) -> bool {
-        self.preview.as_mut().is_some_and(Preview::clear_selection)
+    pub fn handle_review_key(
+        &mut self,
+        key: KeyEvent,
+        base: Option<&Path>,
+        send: impl FnOnce(&str) -> crate::Result<()>,
+    ) -> bool {
+        if !self.fullscreen || self.editing_search() {
+            return false;
+        }
+        let Some(preview) = self.preview.as_mut().filter(|preview| preview.is_text()) else {
+            return false;
+        };
+        if preview.editing_comment() {
+            if let Some(notice) = preview.handle_comment(key, send) {
+                self.notice = Some(notice);
+            }
+            return true;
+        }
+        if key.kind != KeyEventKind::Press
+            || key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+        {
+            return false;
+        }
+        let Some(path) = self.preview_path.as_deref() else {
+            return false;
+        };
+        self.notice = match key.code {
+            KeyCode::Char('c') => (!preview.start_comment(path, base))
+                .then(|| "Choose a selection with [ / ] or select lines with Space or v.".into()),
+            KeyCode::Char('a') => {
+                let ranges = preview.citations();
+                if ranges.is_empty() {
+                    Some("Select lines with Space or v before attaching.".into())
+                } else {
+                    let text = comment::format_citations(path, base, &ranges);
+                    Some(match send(&text) {
+                        Ok(()) => format!("Inserted {} into agent input.", text.trim_end()),
+                        Err(error) => format!("Could not insert references: {error}"),
+                    })
+                }
+            }
+            _ => return false,
+        };
+        true
     }
 
     pub fn leave(&mut self) {
@@ -478,17 +534,11 @@ impl Files {
         if self.fullscreen {
             match key.code {
                 KeyCode::Esc if key.kind == KeyEventKind::Press => {
-                    if !self.clear_selection() {
+                    if !self.preview.as_mut().is_some_and(Preview::escape) {
                         self.leave();
                     }
                 }
                 KeyCode::Char('q' | 'z') | KeyCode::Enter => self.leave(),
-                KeyCode::Char('c')
-                    if key.kind == KeyEventKind::Press
-                        && self.preview.as_ref().is_some_and(Preview::is_text) =>
-                {
-                    self.notice = Some("Select lines with Space or v before commenting.".into());
-                }
                 _ => {
                     if let Some(preview) = &mut self.preview {
                         preview.handle_key(key);
@@ -534,8 +584,10 @@ impl Files {
     }
 
     pub fn hint(&self) -> String {
-        if self.fullscreen && self.preview.as_ref().is_some_and(Preview::is_text) {
-            "Space/v select · c comment · Esc clear/back · j/k move · h/l scroll · Ctrl+d/u page · g/G ends · y copy".into()
+        if self.editing_comment() {
+            "Enter insert · Esc cancel · ←/→ edit".into()
+        } else if self.fullscreen && self.preview.as_ref().is_some_and(Preview::is_text) {
+            "Space/v select · x remove · [/] jump · a attach · c comment · Esc clear/back · j/k move · h/l scroll · Ctrl+d/u page · g/G ends · y copy".into()
         } else if self.fullscreen {
             format!("{SCROLL_KEYS} · y copy path · q/Esc back")
         } else if self.editing_search() {
@@ -845,6 +897,8 @@ mod tests {
         press(&mut files, KeyCode::Char('r'));
         assert_eq!(files.preview_location, location);
         assert_eq!(files.expanded, expanded);
+        press(&mut files, KeyCode::Esc);
+        assert!(files.fullscreen);
         press(&mut files, KeyCode::Esc);
         assert_eq!(
             files.selected_relative(),

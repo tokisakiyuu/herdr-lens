@@ -1,4 +1,5 @@
 mod kitty;
+mod rows;
 mod text;
 
 use std::{
@@ -25,6 +26,7 @@ use self::text::TextPreview;
 use super::{display_text, theme};
 
 pub(super) use self::kitty::{KittyOutput, Picture};
+pub(super) use self::text::Selection;
 
 pub(super) const SCROLL_KEYS: &str = "hjkl scroll · Ctrl+d/u page · g/G ends";
 
@@ -93,17 +95,52 @@ impl Preview {
         matches!(self.content, Content::Text(_))
     }
 
-    pub fn selected_range(&self) -> Option<(usize, usize)> {
-        match &self.content {
-            Content::Text(text) => text.selected_range(),
+    pub fn editing_comment(&self) -> bool {
+        matches!(&self.content, Content::Text(text) if text.editing_comment())
+    }
+
+    pub fn start_comment(&mut self, path: &Path, base: Option<&Path>) -> bool {
+        match &mut self.content {
+            Content::Text(text) => text.start_comment(path, base),
+            Content::Image(_) => false,
+        }
+    }
+
+    pub fn handle_comment(
+        &mut self,
+        key: KeyEvent,
+        send: impl FnOnce(&str) -> Result<()>,
+    ) -> Option<String> {
+        match &mut self.content {
+            Content::Text(text) => text.handle_comment(key, send),
             Content::Image(_) => None,
         }
     }
 
-    pub fn clear_selection(&mut self) -> bool {
+    pub fn citations(&mut self) -> Vec<(usize, usize)> {
         match &mut self.content {
-            Content::Text(text) => text.clear_selection(),
+            Content::Text(text) => text.citations(),
+            Content::Image(_) => Vec::new(),
+        }
+    }
+
+    pub fn escape(&mut self) -> bool {
+        match &mut self.content {
+            Content::Text(text) => text.escape(),
             Content::Image(_) => false,
+        }
+    }
+
+    pub fn take_review(&mut self) -> Option<Vec<Selection>> {
+        match &mut self.content {
+            Content::Text(text) => Some(text.take_review()),
+            Content::Image(_) => None,
+        }
+    }
+
+    pub fn restore_review(&mut self, selections: Vec<Selection>, jump: bool) {
+        if let Content::Text(text) = &mut self.content {
+            text.restore_review(selections, jump);
         }
     }
 

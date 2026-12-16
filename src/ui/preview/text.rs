@@ -10,7 +10,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Block, BorderType, Borders, Padding, Paragraph},
 };
 use syntect::{
     easy::HighlightLines,
@@ -20,9 +20,15 @@ use syntect::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::refs::FileLocation;
+use crate::{Result, refs::FileLocation};
 
-use super::super::theme;
+use super::{
+    super::{
+        comment::{Comment, Outcome},
+        theme,
+    },
+    rows::{Card, CardContent, DisplayRow, Projection, wrap_comment},
+};
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 static THEME: LazyLock<Theme> = LazyLock::new(|| {
@@ -92,12 +98,14 @@ struct SyntaxCache {
     lines: Vec<Vec<SyntaxSpan>>,
 }
 
-#[derive(Default)]
-enum Selection {
-    #[default]
-    None,
-    Visual(usize),
-    Fixed(RangeInclusive<usize>),
+pub(in crate::ui) struct Selection {
+    rows: RangeInclusive<usize>,
+    comment: Option<String>,
+}
+
+struct InlineEditor {
+    selection: usize,
+    draft: Comment,
 }
 
 pub(super) struct TextPreview {
@@ -105,9 +113,12 @@ pub(super) struct TextPreview {
     starts: Vec<usize>,
     syntax: Option<SyntaxCache>,
     location: FileLocation,
-    target_rows: Option<RangeInclusive<usize>>,
     cursor: usize,
-    selection: Selection,
+    card_focus: Option<usize>,
+    selections: Vec<Selection>,
+    visual: Option<usize>,
+    editor: Option<InlineEditor>,
+    card_width: u16,
     vertical: usize,
     horizontal: u16,
     page: usize,
@@ -147,9 +158,18 @@ impl TextPreview {
             starts,
             syntax,
             location,
-            target_rows,
             cursor,
-            selection: Selection::None,
+            card_focus: None,
+            selections: target_rows
+                .into_iter()
+                .map(|rows| Selection {
+                    rows,
+                    comment: None,
+                })
+                .collect(),
+            visual: None,
+            editor: None,
+            card_width: 76,
             vertical: 0,
             horizontal: 0,
             page: 1,
@@ -176,41 +196,266 @@ impl TextPreview {
         raw_line(&self.text, &self.starts, index)
     }
 
-    fn selection(&self) -> Option<(usize, usize)> {
-        match &self.selection {
-            Selection::None => None,
-            Selection::Visual(anchor) => Some((self.cursor.min(*anchor), self.cursor.max(*anchor))),
-            Selection::Fixed(rows) => Some((*rows.start(), *rows.end())),
+    fn visual_rows(&self) -> Option<RangeInclusive<usize>> {
+        self.visual
+            .map(|anchor| anchor.min(self.cursor)..=anchor.max(self.cursor))
+    }
+
+    fn selection_at(&self, row: usize) -> Option<usize> {
+        let index = self
+            .selections
+            .partition_point(|selection| *selection.rows.end() < row);
+        self.selections
+            .get(index)
+            .filter(|selection| selection.rows.contains(&row))
+            .map(|_| index)
+    }
+
+    fn insert_selection(&mut self, rows: RangeInclusive<usize>) -> usize {
+        let start = self
+            .selections
+            .partition_point(|selection| selection.rows.end() < rows.start());
+        let end = self
+            .selections
+            .partition_point(|selection| selection.rows.start() <= rows.end());
+        let mut first = *rows.start();
+        let mut last = *rows.end();
+        let mut comments = Vec::new();
+        for selection in self.selections.drain(start..end) {
+            first = first.min(*selection.rows.start());
+            last = last.max(*selection.rows.end());
+            comments.extend(selection.comment);
+        }
+        self.selections.insert(
+            start,
+            Selection {
+                rows: first..=last,
+                comment: (!comments.is_empty()).then(|| comments.join("\n")),
+            },
+        );
+        start
+    }
+
+    fn lock_visual(&mut self) -> Option<usize> {
+        let rows = self.visual_rows()?;
+        self.visual = None;
+        Some(self.insert_selection(rows))
+    }
+
+    pub(super) fn escape(&mut self) -> bool {
+        self.card_focus = None;
+        if self.visual.take().is_some() {
+            return true;
+        }
+        if self.selections.is_empty() {
+            return false;
+        }
+        self.selections.clear();
+        true
+    }
+
+    pub(super) fn take_review(&mut self) -> Vec<Selection> {
+        std::mem::take(&mut self.selections)
+    }
+
+    pub(super) fn restore_review(&mut self, mut selections: Vec<Selection>, jump: bool) {
+        let last = self.starts.len() - 1;
+        selections.retain_mut(|selection| {
+            let first = *selection.rows.start();
+            selection.rows = first..=(*selection.rows.end()).min(last);
+            first <= last
+        });
+        let target = if jump {
+            self.selections.pop().map(|selection| selection.rows)
+        } else {
+            None
+        };
+        self.selections = selections;
+        if let Some(rows) = target {
+            self.insert_selection(rows);
         }
     }
 
-    pub(super) fn selected_range(&self) -> Option<(usize, usize)> {
-        self.selection().map(|(first, last)| (first + 1, last + 1))
+    pub(super) fn citations(&mut self) -> Vec<(usize, usize)> {
+        let selected = self
+            .lock_visual()
+            .or_else(|| self.selection_at(self.cursor));
+        let selections = match selected {
+            Some(index) => &self.selections[index..=index],
+            None => &self.selections,
+        };
+        selections
+            .iter()
+            .map(|selection| (*selection.rows.start() + 1, *selection.rows.end() + 1))
+            .collect()
     }
 
-    pub(super) fn clear_selection(&mut self) -> bool {
-        !matches!(std::mem::take(&mut self.selection), Selection::None)
+    pub(super) fn start_comment(&mut self, path: &Path, base: Option<&Path>) -> bool {
+        let Some(index) = self
+            .lock_visual()
+            .or_else(|| self.selection_at(self.cursor))
+            .or_else(|| (self.selections.len() == 1).then_some(0))
+        else {
+            return false;
+        };
+        let selection = &self.selections[index];
+        self.cursor = *selection.rows.end();
+        self.card_focus = None;
+        let range = (*selection.rows.start() + 1, self.cursor + 1);
+        self.editor = Some(InlineEditor {
+            selection: index,
+            draft: Comment::new(
+                path,
+                base,
+                range,
+                selection.comment.as_deref().unwrap_or_default(),
+            ),
+        });
+        true
     }
 
-    fn keep_cursor_visible(&mut self) {
+    pub(super) fn editing_comment(&self) -> bool {
+        self.editor.is_some()
+    }
+
+    pub(super) fn handle_comment(
+        &mut self,
+        key: KeyEvent,
+        send: impl FnOnce(&str) -> Result<()>,
+    ) -> Option<String> {
+        let editor = self.editor.as_mut()?;
+        match editor.draft.handle_key(key, send) {
+            Outcome::Editing => None,
+            Outcome::Cancelled => {
+                self.editor = None;
+                None
+            }
+            Outcome::Sent { label, text } => {
+                self.selections[editor.selection].comment = Some(text);
+                self.editor = None;
+                Some(format!("Sent comment on {label} to agent input."))
+            }
+        }
+    }
+
+    fn jump_selection(&mut self, forward: bool) {
+        let next = if let Some(index) = self.selection_at(self.cursor) {
+            if forward {
+                Some(index + 1)
+            } else {
+                index.checked_sub(1)
+            }
+        } else {
+            let index = self
+                .selections
+                .partition_point(|selection| *selection.rows.start() < self.cursor);
+            if forward {
+                Some(index)
+            } else {
+                index.checked_sub(1)
+            }
+        };
+        if let Some(selection) = next.and_then(|index| self.selections.get(index)) {
+            self.cursor = *selection.rows.start();
+        }
+    }
+
+    fn projection(&self) -> Projection {
+        Projection::new(
+            self.starts.len(),
+            self.selections
+                .iter()
+                .enumerate()
+                .filter_map(|(index, selection)| {
+                    let after = *selection.rows.end();
+                    if self
+                        .editor
+                        .as_ref()
+                        .is_some_and(|editor| editor.selection == index)
+                    {
+                        return Some((
+                            after,
+                            CardContent::Editor,
+                            if self.page >= 5 { 4 } else { 3 },
+                        ));
+                    }
+                    let text = selection.comment.as_deref()?;
+                    let label = format!(
+                        " Comment sent · {} ",
+                        FileLocation {
+                            row: Some(*selection.rows.start() + 1),
+                            end_row: Some(after + 1),
+                            col: None,
+                        }
+                    );
+                    let lines =
+                        wrap_comment(text, usize::from(self.card_width.saturating_sub(4).max(1)));
+                    let height = lines.len() + 2;
+                    Some((after, CardContent::Comment { label, lines }, height))
+                }),
+        )
+    }
+
+    fn keep_cursor_visible(&mut self, projection: &Projection) {
+        let cursor = projection.code_position(self.cursor);
+        let (first, end) = if let Some(card) = projection
+            .cards
+            .iter()
+            .find(|card| matches!(card.content, CardContent::Editor))
+        {
+            let end = card.top + card.height;
+            let first = if card.height < self.page {
+                card.top - 1
+            } else {
+                card.top
+            };
+            (first, end)
+        } else if let Some(position) = self.card_focus {
+            (position, position + 1)
+        } else if let Some(card) = projection
+            .cards
+            .iter()
+            .find(|card| card.after == self.cursor)
+        {
+            (cursor, (card.top + card.height).min(cursor + self.page))
+        } else {
+            (cursor, cursor + 1)
+        };
         self.vertical = self
             .vertical
-            .min(self.cursor)
-            .max((self.cursor + 1).saturating_sub(self.page))
-            .min(self.starts.len().saturating_sub(self.page));
+            .max(end.saturating_sub(self.page))
+            .min(first)
+            .min(projection.len.saturating_sub(self.page));
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent) {
-        let half_page = (self.page / 2).max(1);
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let last = self.starts.len() - 1;
-        match (key.code, key.modifiers.contains(KeyModifiers::CONTROL)) {
-            (KeyCode::Char('d'), true) => {
-                self.cursor = (self.cursor + half_page).min(last);
-                self.vertical += half_page;
-            }
-            (KeyCode::Char('u'), true) => {
-                self.cursor = self.cursor.saturating_sub(half_page);
-                self.vertical = self.vertical.saturating_sub(half_page);
+        let previous_focus = self.card_focus.take();
+        match (key.code, control) {
+            (KeyCode::Char(direction @ ('d' | 'u')), true) => {
+                let projection = self.projection();
+                let half_page = (self.page / 2).max(1);
+                let current =
+                    previous_focus.unwrap_or_else(|| projection.code_position(self.cursor));
+                let forward = direction == 'd';
+                let target = if forward {
+                    (current + half_page).min(projection.len - 1)
+                } else {
+                    current.saturating_sub(half_page)
+                };
+                match projection.row_at(target) {
+                    DisplayRow::Card(index) if self.visual.is_none() => {
+                        self.cursor = projection.cards[index].after;
+                        self.card_focus = Some(target);
+                    }
+                    _ => self.cursor = projection.code_near(target, forward).min(last),
+                }
+                self.vertical = if forward {
+                    self.vertical + half_page
+                } else {
+                    self.vertical.saturating_sub(half_page)
+                };
             }
             (KeyCode::Up | KeyCode::Char('k'), false) => {
                 self.cursor = self.cursor.saturating_sub(1);
@@ -229,28 +474,25 @@ impl TextPreview {
                 self.horizontal = 0;
             }
             (KeyCode::End | KeyCode::Char('G'), false) => self.cursor = last,
-            (KeyCode::Char(' '), false) if key.kind == KeyEventKind::Press => {
-                self.selection = if self
-                    .selection()
-                    .is_some_and(|(first, last)| (first..=last).contains(&self.cursor))
-                {
-                    Selection::None
-                } else {
-                    Selection::Fixed(self.cursor..=self.cursor)
-                };
+            (KeyCode::Char(' ' | 'x'), false) if key.kind == KeyEventKind::Press => {
+                if let Some(index) = self.selection_at(self.cursor) {
+                    self.selections.remove(index);
+                } else if key.code == KeyCode::Char(' ') {
+                    self.insert_selection(self.cursor..=self.cursor);
+                }
             }
             (KeyCode::Char('v' | 'V'), false) if key.kind == KeyEventKind::Press => {
-                self.selection = match self.selection {
-                    Selection::Visual(anchor) if anchor != self.cursor => {
-                        Selection::Fixed(anchor.min(self.cursor)..=anchor.max(self.cursor))
-                    }
-                    Selection::Visual(_) => Selection::None,
-                    _ => Selection::Visual(self.cursor),
-                };
+                if self.visual.is_some() {
+                    self.lock_visual();
+                } else {
+                    self.visual = Some(self.cursor);
+                }
             }
+            (KeyCode::Char('['), false) => self.jump_selection(false),
+            (KeyCode::Char(']'), false) => self.jump_selection(true),
             _ => {}
         }
-        self.keep_cursor_visible();
+        self.keep_cursor_visible(&self.projection());
     }
 
     fn cache_through(&mut self, end: usize) {
@@ -297,7 +539,14 @@ impl TextPreview {
         let number_width = (digits as u16 + 2).min(area.width / 2);
         let [numbers, code] =
             Layout::horizontal([Constraint::Length(number_width), Constraint::Min(0)]).areas(area);
-        let target_start = self.target_rows.as_ref().map(|rows| *rows.start());
+        if self.card_width != code.width {
+            self.card_focus = None;
+            self.card_width = code.width;
+        }
+        let target_start = self
+            .location
+            .row
+            .map(|row| row.saturating_sub(1).min(self.starts.len() - 1));
         if self.initial {
             self.initial = false;
             if let Some(row) = target_start {
@@ -321,66 +570,143 @@ impl TextPreview {
                 }
             }
         }
-        self.keep_cursor_visible();
-        let end = (self.vertical + self.page).min(self.starts.len());
-        self.cache_through(end);
-
-        let mut labels = Vec::with_capacity(end - self.vertical);
-        let mut lines = Vec::with_capacity(end - self.vertical);
-        let selection = self.selection();
-        for index in self.vertical..end {
-            let manual = selection.is_some_and(|(first, last)| (first..=last).contains(&index));
-            let linked = self
-                .target_rows
-                .as_ref()
-                .is_some_and(|rows| rows.contains(&index));
-            let row_style = if manual || linked {
-                theme::SELECTION
-            } else if index == self.cursor {
-                Style::new().bg(theme::BAR)
-            } else {
-                Style::new()
-            };
-            let y = area.y + (index - self.vertical) as u16;
-            frame
-                .buffer_mut()
-                .set_style(Rect::new(area.x, y, area.width, 1), row_style);
-            let marker = if manual { "┃" } else { " " };
-            let label_style = if manual {
-                row_style.fg(theme::AMBER).bold()
-            } else if index == self.cursor {
-                row_style.fg(theme::CYAN).bold()
-            } else if linked {
-                row_style.fg(theme::AMBER)
-            } else {
-                row_style.fg(theme::MUTED)
-            };
-            labels.push(Line::styled(
-                format!("{:>digits$} {marker}", index + 1),
-                label_style,
-            ));
-            let text = self.raw_line(index).trim_end_matches(['\n', '\r']);
-            let styles = self
-                .syntax
-                .as_ref()
-                .map(|cache| cache.lines[index].as_slice())
-                .unwrap_or_default();
-            let target = self
-                .location
-                .col
-                .filter(|_| Some(index) == target_start)
-                .map(|col| {
-                    let (start, token) = text
-                        .grapheme_indices(true)
-                        .nth(col.saturating_sub(1))
-                        .unwrap_or((text.len(), ""));
-                    start..start + token.len()
-                });
-            lines.push(render_line(text, styles, target, row_style));
+        let projection = self.projection();
+        self.keep_cursor_visible(&projection);
+        let end = (self.vertical + self.page).min(projection.len);
+        self.cache_through(projection.code_near(end - 1, false) + 1);
+        let visual = self.visual_rows();
+        let mut position = self.vertical;
+        while position < end {
+            let y = area.y + (position - self.vertical) as u16;
+            match projection.row_at(position) {
+                DisplayRow::Code(index) => {
+                    let selected = self.selection_at(index).is_some()
+                        || visual.as_ref().is_some_and(|rows| rows.contains(&index));
+                    let row = Rect::new(area.x, y, area.width, 1);
+                    let column = self
+                        .location
+                        .col
+                        .filter(|_| selected && Some(index) == target_start);
+                    self.draw_code_row(
+                        frame,
+                        row,
+                        (numbers.width, digits),
+                        index,
+                        selected,
+                        column,
+                    );
+                    position += 1;
+                }
+                DisplayRow::Card(index) => {
+                    let card = &projection.cards[index];
+                    let card_end = end.min(card.top + card.height);
+                    let rect = Rect::new(code.x, y, code.width, (card_end - position) as u16);
+                    match &card.content {
+                        CardContent::Comment { label, lines } => {
+                            draw_saved_comment(frame, rect, card, position, label, lines);
+                        }
+                        CardContent::Editor => {
+                            if let Some(editor) = &self.editor {
+                                editor.draft.draw(frame, rect);
+                            }
+                        }
+                    }
+                    position = card_end;
+                }
+            }
         }
-        frame.render_widget(Paragraph::new(labels), numbers);
-        frame.render_widget(Paragraph::new(lines).scroll((0, self.horizontal)), code);
     }
+
+    fn draw_code_row(
+        &self,
+        frame: &mut Frame,
+        row: Rect,
+        gutter: (u16, usize),
+        index: usize,
+        selected: bool,
+        column: Option<usize>,
+    ) {
+        let (number_width, digits) = gutter;
+        let row_style = if selected {
+            theme::SELECTION
+        } else if index == self.cursor {
+            Style::new().bg(theme::BAR)
+        } else {
+            Style::new()
+        };
+        frame.buffer_mut().set_style(row, row_style);
+        let marker = if selected { "┃" } else { " " };
+        let label_style = if selected {
+            row_style.fg(theme::AMBER).bold()
+        } else if index == self.cursor {
+            row_style.fg(theme::CYAN).bold()
+        } else {
+            row_style.fg(theme::MUTED)
+        };
+        let label = Line::styled(format!("{:>digits$} {marker}", index + 1), label_style);
+        frame.render_widget(
+            label,
+            Rect {
+                width: number_width,
+                ..row
+            },
+        );
+        let code = Rect::new(row.x + number_width, row.y, row.width - number_width, 1);
+        let text = self.raw_line(index).trim_end_matches(['\n', '\r']);
+        let styles = self
+            .syntax
+            .as_ref()
+            .map(|cache| cache.lines[index].as_slice())
+            .unwrap_or_default();
+        let target = column.map(|col| {
+            let (start, token) = text
+                .grapheme_indices(true)
+                .nth(col.saturating_sub(1))
+                .unwrap_or((text.len(), ""));
+            start..start + token.len()
+        });
+        frame.render_widget(
+            Paragraph::new(render_line(text, styles, target, row_style))
+                .scroll((0, self.horizontal)),
+            code,
+        );
+    }
+}
+
+fn draw_saved_comment(
+    frame: &mut Frame,
+    area: Rect,
+    card: &Card,
+    position: usize,
+    label: &str,
+    lines: &[String],
+) {
+    if area.is_empty() {
+        return;
+    }
+    let top = position == card.top;
+    let bottom = position + usize::from(area.height) == card.top + card.height;
+    let mut borders = Borders::LEFT | Borders::RIGHT;
+    borders.set(Borders::TOP, top);
+    borders.set(Borders::BOTTOM, bottom);
+    let mut block = Block::new()
+        .borders(borders)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::BLUE))
+        .padding(Padding::horizontal(1));
+    if top {
+        block = block.title(Line::styled(label, Style::new().fg(theme::BLUE).bold()));
+    }
+    let inner = block.inner(area);
+    let first_line = position.saturating_sub(card.top + 1);
+    let lines: Vec<_> = lines
+        .iter()
+        .skip(first_line)
+        .take(usize::from(inner.height))
+        .map(|text| Line::raw(text.as_str()))
+        .collect();
+    theme::paint(frame, area, theme::PANEL);
+    frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn raw_line<'a>(text: &'a str, starts: &[usize], index: usize) -> &'a str {
@@ -619,7 +945,7 @@ mod tests {
         assert_eq!((preview.cursor, preview.vertical), (11, 8));
         let gutter = &terminal.backend().buffer()[(0, 3)];
         assert!(gutter.modifier.contains(Modifier::BOLD));
-        assert_eq!(gutter.fg, theme::CYAN);
+        assert_eq!(gutter.fg, theme::AMBER);
         preview.handle_key(input(KeyCode::Char('j')));
         preview.handle_key(input(KeyCode::Up));
         assert_eq!(preview.cursor, 11);
@@ -649,7 +975,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(30, 5)).unwrap();
         preview.handle_key(input(KeyCode::Down));
         preview.handle_key(input(KeyCode::Char(' ')));
-        assert_eq!(preview.selected_range(), Some((2, 2)));
+        assert_eq!(preview.citations(), vec![(2, 2)]);
         terminal
             .draw(|frame| preview.draw(frame, frame.area()))
             .unwrap();
@@ -658,23 +984,120 @@ mod tests {
         assert_eq!(buffer[(0, 1)].fg, theme::AMBER);
         assert_eq!(buffer[(29, 1)].bg, theme::SELECTED);
         preview.handle_key(input(KeyCode::Char(' ')));
-        assert_eq!(preview.selected_range(), None);
+        assert!(preview.selections.is_empty());
 
         preview.handle_key(input(KeyCode::Char('v')));
         preview.handle_key(input(KeyCode::Char('G')));
-        assert_eq!(preview.selected_range(), Some((2, 5)));
+        assert_eq!(preview.visual_rows(), Some(1..=4));
         preview.handle_key(input(KeyCode::Char('k')));
-        assert_eq!(preview.selected_range(), Some((2, 4)));
+        assert_eq!(preview.visual_rows(), Some(1..=3));
         preview.handle_key(input(KeyCode::Char('g')));
-        assert_eq!(preview.selected_range(), Some((1, 2)));
+        assert_eq!(preview.visual_rows(), Some(0..=1));
         preview.handle_key(input(KeyCode::Char('V')));
         preview.handle_key(input(KeyCode::Char('G')));
-        assert_eq!(preview.selected_range(), Some((1, 2)));
-        assert!(preview.clear_selection());
-        assert!(!preview.clear_selection());
+        assert_eq!(preview.citations(), vec![(1, 2)]);
+        assert!(preview.escape());
+        assert!(!preview.escape());
         preview.handle_key(input(KeyCode::Char('v')));
         preview.handle_key(input(KeyCode::Char('v')));
-        assert_eq!(preview.selected_range(), None);
+        assert_eq!(preview.citations(), vec![(5, 5)]);
+    }
+
+    #[test]
+    fn keeps_separate_ranges_sorted_merges_overlaps_and_jumps_between_them() {
+        let path = Path::new("file.txt");
+        let source = "one\ntwo\nthree\nfour\nfive\nsix\nseven";
+        let mut preview = TextPreview::new(path, source, FileLocation::default());
+        let press = |preview: &mut TextPreview, ch| {
+            preview.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        };
+
+        for ch in ['G', 'v', 'k', 'v', 'g', ' '] {
+            press(&mut preview, ch);
+        }
+        assert_eq!(preview.citations(), vec![(1, 1)]);
+        press(&mut preview, ']');
+        assert_eq!(preview.cursor, 5);
+        assert_eq!(preview.citations(), vec![(6, 7)]);
+        press(&mut preview, '[');
+        assert_eq!(preview.cursor, 0);
+        press(&mut preview, 'j');
+        assert_eq!(preview.citations(), vec![(1, 1), (6, 7)]);
+        assert!(!preview.start_comment(path, None));
+
+        for ch in ['v', 'G'] {
+            press(&mut preview, ch);
+        }
+        assert!(preview.escape());
+        assert_eq!(preview.selections.len(), 2);
+        for ch in ['k', 'v', 'g', 'v'] {
+            press(&mut preview, ch);
+        }
+        assert_eq!(preview.citations(), vec![(1, 7)]);
+        press(&mut preview, ' ');
+        assert!(preview.selections.is_empty());
+    }
+
+    #[test]
+    fn brings_editor_and_anchor_into_view_and_pages_through_saved_comment_at_eof() {
+        let path = Path::new("file.txt");
+        let source = "prefix\n".repeat(19) + "last";
+        let mut preview = TextPreview::new(
+            path,
+            &source,
+            FileLocation {
+                row: Some(17),
+                end_row: Some(20),
+                col: None,
+            },
+        );
+        let mut terminal = Terminal::new(TestBackend::new(34, 6)).unwrap();
+        terminal
+            .draw(|frame| preview.draw(frame, frame.area()))
+            .unwrap();
+        assert!(preview.start_comment(path, None));
+        terminal
+            .draw(|frame| preview.draw(frame, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let anchor = (0..6)
+            .find(|&row| buffer[(0, row)].symbol() == "2")
+            .unwrap();
+        assert_eq!(buffer[(4, anchor + 1)].symbol(), "╭");
+        assert_eq!(buffer[(4, anchor + 4)].symbol(), "╰");
+
+        let body = "界".repeat(72) + "tail";
+        for ch in body.chars() {
+            preview.handle_comment(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE), |_| {
+                panic!("unexpected send")
+            });
+        }
+        preview.handle_comment(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), |text| {
+            assert_eq!(text, format!("@file.txt:17-20 {body} "));
+            Ok(())
+        });
+        terminal
+            .draw(|frame| preview.draw(frame, frame.area()))
+            .unwrap();
+        let page = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+        for _ in 0..4 {
+            preview.handle_key(page('d'));
+        }
+        terminal
+            .draw(|frame| preview.draw(frame, frame.area()))
+            .unwrap();
+        assert_eq!(preview.cursor, 19);
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(screen.contains("tail"));
+        preview.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(preview.cursor, 18);
+        assert!(preview.card_focus.is_none());
     }
 
     #[test]
@@ -726,10 +1149,7 @@ mod tests {
         assert_eq!(buffer[(1, 0)].symbol(), "4");
         for row in 0..10 {
             if (3..=6).contains(&row) {
-                assert_eq!(
-                    buffer[(0, row)].fg,
-                    if row == 3 { theme::CYAN } else { theme::AMBER }
-                );
+                assert_eq!(buffer[(0, row)].fg, theme::AMBER);
                 for col in 0..60 {
                     assert_eq!(buffer[(col, row)].bg, theme::SELECTED, "cell {col},{row}");
                 }
@@ -777,7 +1197,7 @@ mod tests {
             },
         );
         assert_eq!(beyond.location_suffix(), ":2 (range clipped at EOF)");
-        assert_eq!(beyond.target_rows, Some(1..=1));
+        assert_eq!(beyond.selections[0].rows, 1..=1);
     }
 
     #[test]

@@ -31,17 +31,19 @@ pub(super) struct Comment {
 pub(super) enum Outcome {
     Editing,
     Cancelled,
-    Sent(String),
+    Sent { label: String, text: String },
 }
 
 impl Comment {
-    pub fn new(path: &Path, base: Option<&Path>, range: (usize, usize)) -> Self {
+    pub fn new(path: &Path, base: Option<&Path>, range: (usize, usize), previous: &str) -> Self {
+        let input = one_line(previous);
+        let cursor = input.len();
         Self {
             path: path.to_owned(),
             base: base.map(Path::to_owned),
             range,
-            input: String::new(),
-            cursor: 0,
+            input,
+            cursor,
             error: None,
         }
     }
@@ -61,7 +63,12 @@ impl Comment {
                 let text =
                     format_agent_comment(&self.path, self.base.as_deref(), start, end, &self.input);
                 match send(&text) {
-                    Ok(()) => return Outcome::Sent(self.label()),
+                    Ok(()) => {
+                        return Outcome::Sent {
+                            label: self.label(),
+                            text: one_line(&self.input).trim().to_owned(),
+                        };
+                    }
                     Err(error) => self.error = Some(format!("Could not insert comment: {error}")),
                 }
             }
@@ -109,13 +116,16 @@ impl Comment {
         comment_label(&self.path, self.base.as_deref(), self.range.0, self.range.1)
     }
 
-    pub fn draw(&self, frame: &mut Frame) {
-        let area = theme::centered(frame.area(), 76, 7);
+    pub fn draw(&self, frame: &mut Frame, area: Rect) {
+        if area.is_empty() {
+            return;
+        }
         if area.width < 5 || area.height < 3 {
+            self.draw_input(frame, Rect::new(area.x, area.y, area.width, 1));
             return;
         }
         theme::paint(frame, area, theme::PANEL);
-        let border = Block::bordered()
+        let mut border = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(theme::CYAN))
             .title(Line::styled(
@@ -123,24 +133,19 @@ impl Comment {
                 Style::new().fg(theme::CYAN).bold(),
             ))
             .padding(Padding::horizontal(1));
+        if area.height == 3
+            && let Some(error) = &self.error
+        {
+            border = border.title_bottom(Line::styled(
+                format!(" {} ", display_text(error)),
+                Style::new().fg(theme::RED),
+            ));
+        }
         let inner = border.inner(area);
         frame.render_widget(border, area);
 
         let input = Rect::new(inner.x, inner.y, inner.width, 1);
-        theme::paint(frame, input, theme::BAR);
-        let column = self.input[..self.cursor].width();
-        let hidden = column.saturating_sub(usize::from(inner.width - 1));
-        let mut offset = 0;
-        let mut start = 0;
-        for (index, grapheme) in self.input[..self.cursor].grapheme_indices(true) {
-            if offset >= hidden {
-                break;
-            }
-            offset += grapheme.width();
-            start = index + grapheme.len();
-        }
-        frame.render_widget(Line::raw(&self.input[start..]), input);
-        frame.set_cursor_position((input.x + column.saturating_sub(offset) as u16, input.y));
+        self.draw_input(frame, input);
 
         if inner.height > 1 {
             let (message, color) = match &self.error {
@@ -155,6 +160,23 @@ impl Comment {
                 status,
             );
         }
+    }
+
+    fn draw_input(&self, frame: &mut Frame, input: Rect) {
+        theme::paint(frame, input, theme::BAR);
+        let column = self.input[..self.cursor].width();
+        let hidden = column.saturating_sub(usize::from(input.width - 1));
+        let mut offset = 0;
+        let mut start = 0;
+        for (index, grapheme) in self.input[..self.cursor].grapheme_indices(true) {
+            if offset >= hidden {
+                break;
+            }
+            offset += grapheme.width();
+            start = index + grapheme.len();
+        }
+        frame.render_widget(Line::raw(&self.input[start..]), input);
+        frame.set_cursor_position((input.x + column.saturating_sub(offset) as u16, input.y));
     }
 }
 
@@ -172,6 +194,20 @@ fn comment_label(path: &Path, base: Option<&Path>, start: usize, end: usize) -> 
         col: None,
     };
     format!("{}{location}", one_line(&path.to_string_lossy()))
+}
+
+pub(super) fn format_citations(
+    path: &Path,
+    base: Option<&Path>,
+    ranges: &[(usize, usize)],
+) -> String {
+    let mut text = String::new();
+    for &(start, end) in ranges {
+        text.push('@');
+        text.push_str(&comment_label(path, base, start, end));
+        text.push(' ');
+    }
+    text
 }
 
 pub(super) fn format_agent_comment(
@@ -253,6 +289,7 @@ mod tests {
             Path::new("/repo/example.rs"),
             Some(Path::new("/repo")),
             (7, 9),
+            "",
         );
         for code in [
             KeyCode::Char('你'),
@@ -273,7 +310,9 @@ mod tests {
         }
         assert_eq!(comment.input, "A你中!");
         let mut terminal = Terminal::new(TestBackend::new(50, 9)).unwrap();
-        terminal.draw(|frame| comment.draw(frame)).unwrap();
+        terminal
+            .draw(|frame| comment.draw(frame, frame.area()))
+            .unwrap();
         let screen: String = terminal
             .backend()
             .buffer()
@@ -291,12 +330,14 @@ mod tests {
             Ok(())
         });
         assert!(sent.get());
-        assert!(matches!(outcome, Outcome::Sent(label) if label == "example.rs:7-9"));
+        assert!(
+            matches!(outcome, Outcome::Sent { label, text } if label == "example.rs:7-9" && text == "A你中!")
+        );
     }
 
     #[test]
     fn blank_submission_and_cancel_do_not_send_and_failures_keep_the_draft() {
-        let mut comment = Comment::new(Path::new("/example.rs"), None, (7, 7));
+        let mut comment = Comment::new(Path::new("/example.rs"), None, (7, 7), "");
         comment.handle_key(key(KeyCode::Char(' ')), |_| panic!("unexpected send"));
         assert!(matches!(
             comment.handle_key(key(KeyCode::Enter), |_| panic!("unexpected send")),
