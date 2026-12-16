@@ -16,7 +16,10 @@ use ratatui::{
     widgets::{Block, Clear},
 };
 
-use crate::Result;
+use crate::{
+    Result,
+    file::{MAX_TEXT_BYTES, as_text, image_format},
+};
 
 use self::text::TextPreview;
 use super::display_text;
@@ -37,7 +40,6 @@ enum Content {
 
 impl Preview {
     pub fn open(path: &Path, row: Option<usize>, col: Option<usize>) -> Result<Self> {
-        const MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
         const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
         if !path.is_absolute() {
             return Err("Could not resolve this path from the source pane".into());
@@ -48,7 +50,7 @@ impl Preview {
         let file = File::open(path)?;
         let size = file.metadata()?.len();
         let mut reader = BufReader::new(file);
-        let format = kitty::identify(path, reader.fill_buf()?);
+        let format = image_format(path, reader.fill_buf()?);
         let (limit, limit_message) = if format.is_some() {
             (MAX_IMAGE_BYTES, "Image preview supports files up to 32 MiB")
         } else {
@@ -73,10 +75,7 @@ impl Preview {
             Content::Image(Picture::decode(bytes, format)?)
         } else {
             let message = "Binary files cannot be displayed in the text preview";
-            if bytes.contains(&0) {
-                return Err(message.into());
-            }
-            let source = std::str::from_utf8(&bytes).map_err(|_| message)?;
+            let source = as_text(&bytes).ok_or(message)?;
             let text = TextPreview::new(path, source, row, col);
             if let Some(row) = row {
                 title.push_str(&format!(":{row}"));

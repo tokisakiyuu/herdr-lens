@@ -3,7 +3,6 @@
 Rimuru Harness opens a Herdr overlay for the focused pane. The header shows
 the detected agent, its status, the project directory, and the Git branch
 when available. Press `1`, `2`, or `3` to switch between Refs, Git, and Files.
-Git is a placeholder.
 
 In Refs, cyan marks URLs and OSC 8 hyperlinks, yellow marks file locations,
 and green marks existing files. Relative paths resolve against the pane's
@@ -19,6 +18,24 @@ File targets copy as resolved paths with an optional `:row:col` suffix.
 | `Enter` | Open an HTTP(S) URL or preview a local text or image file |
 | `r` | Recapture the original pane and its session metadata |
 | `q` / `Esc` | Close the preview or overlay |
+
+## Git changes
+
+Git lists staged, unstaged, and untracked paths with status badges and line
+counts. The right panel shows the selected patch with old and new line
+numbers. Untracked text appears as added lines, and untracked images preview
+inline on terminals with Kitty graphics support.
+
+| Key | Git action |
+| --- | --- |
+| `j` / `k` or arrows | Select a changed file |
+| `Enter` / `z` | Expand or restore the diff panel |
+| `j` / `k`, `Ctrl+d` / `Ctrl+u`, `g` / `G`, `h` / `l` | Scroll the expanded diff |
+| `[` / `]` | Jump to the previous or next hunk |
+| `o` | Open the working-tree file at the visible hunk's new-side line |
+| `y` | Copy the selected file's absolute path via OSC 52 |
+| `r` | Refresh the Git status, diff, and source pane context |
+| `q` / `Esc` | Close the file popup, return to the list, or exit |
 
 ## Files and previews
 

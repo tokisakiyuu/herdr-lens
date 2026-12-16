@@ -1,6 +1,5 @@
 use std::{
     io::{self, Cursor, Write},
-    path::Path,
     sync::atomic::{AtomicU32, Ordering},
 };
 
@@ -18,29 +17,6 @@ use crate::Result;
 const CHUNK_SIZE: usize = 4096;
 const MAX_PIXELS: u64 = 16_000_000;
 static NEXT_IMAGE_ID: AtomicU32 = AtomicU32::new(1);
-
-pub(super) fn identify(path: &Path, header: &[u8]) -> Option<ImageFormat> {
-    image::guess_format(header)
-        .ok()
-        .filter(|format| supported(*format))
-        .or_else(|| {
-            ImageFormat::from_path(path)
-                .ok()
-                .filter(|format| supported(*format))
-        })
-}
-
-fn supported(format: ImageFormat) -> bool {
-    matches!(
-        format,
-        ImageFormat::Png
-            | ImageFormat::Jpeg
-            | ImageFormat::Gif
-            | ImageFormat::WebP
-            | ImageFormat::Bmp
-            | ImageFormat::Ico
-    )
-}
 
 pub(in crate::ui) struct Picture {
     id: u32,
@@ -256,6 +232,10 @@ fn transmission(png: &[u8], cols: u16, rows: u16, id: u32) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use crate::file::image_format;
+
     use super::*;
 
     fn png() -> Vec<u8> {
@@ -269,11 +249,11 @@ mod tests {
     #[test]
     fn identifies_images_by_magic_or_supported_extension() {
         assert_eq!(
-            identify(Path::new("README"), &png()),
+            image_format(Path::new("README"), &png()),
             Some(ImageFormat::Png)
         );
         assert_eq!(
-            identify(Path::new("wrong.gif"), &png()),
+            image_format(Path::new("wrong.gif"), &png()),
             Some(ImageFormat::Png)
         );
         for (name, format) in [
@@ -283,9 +263,9 @@ mod tests {
             ("x.bmp", ImageFormat::Bmp),
             ("x.ico", ImageFormat::Ico),
         ] {
-            assert_eq!(identify(Path::new(name), b""), Some(format));
+            assert_eq!(image_format(Path::new(name), b""), Some(format));
         }
-        assert_eq!(identify(Path::new("x.rs"), b"fn main() {}"), None);
+        assert_eq!(image_format(Path::new("x.rs"), b"fn main() {}"), None);
         assert!(Picture::decode(b"bad".to_vec(), ImageFormat::Png).is_err());
     }
 

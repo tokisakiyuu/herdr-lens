@@ -1,4 +1,5 @@
 mod files;
+mod git;
 mod preview;
 mod references;
 
@@ -10,13 +11,14 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Paragraph, Tabs},
+    widgets::Tabs,
 };
 
 use crate::{Overlay, PaneCapture};
 
 use self::{
     files::Files,
+    git::GitView,
     preview::{KittyOutput, Picture},
     references::References,
 };
@@ -33,6 +35,7 @@ pub struct App {
     tab: Tab,
     refs: References,
     files: Option<Files>,
+    git: Option<GitView>,
     status: Option<String>,
 }
 
@@ -44,6 +47,7 @@ impl App {
             tab: Tab::Refs,
             refs,
             files: None,
+            git: None,
             status: None,
         }
     }
@@ -97,6 +101,9 @@ impl App {
             if matches!(self.tab, Tab::Files) && self.files.as_mut().unwrap().handle_key(key) {
                 continue;
             }
+            if matches!(self.tab, Tab::Git) && self.git.as_mut().unwrap().handle_key(key) {
+                continue;
+            }
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => return Ok(()),
                 KeyCode::Char('r') if key.kind == KeyEventKind::Press => self.refresh(),
@@ -123,6 +130,12 @@ impl App {
             files.refresh();
             self.files = Some(files);
         }
+        if let Some(git) = &mut self.git {
+            git.leave();
+        }
+        if matches!(tab, Tab::Git) && self.git.is_none() {
+            self.git = Some(GitView::new(&self.overlay.capture.context));
+        }
         self.status = None;
         self.tab = tab;
     }
@@ -131,7 +144,7 @@ impl App {
         match self.tab {
             Tab::Refs => self.refs.picture(),
             Tab::Files => self.files.as_ref().and_then(Files::picture),
-            Tab::Git => None,
+            Tab::Git => self.git.as_ref().and_then(GitView::picture),
         }
     }
 
@@ -149,7 +162,10 @@ impl App {
                 self.overlay.capture = capture;
                 self.status = Some("Refreshed source pane.".into());
             }
-            Err(error) => self.status = Some(format!("Refresh failed: {error}")),
+            Err(error) => self.status = Some(format!("Session refresh failed: {error}")),
+        }
+        if let Some(git) = &mut self.git {
+            git.refresh(&self.overlay.capture.context);
         }
     }
 
@@ -209,12 +225,9 @@ impl App {
                 (files.hint(), files.status().map(str::to_owned), image_area)
             }
             Tab::Git => {
-                frame.render_widget(
-                    Paragraph::new("Git tools are planned for a later milestone.")
-                        .block(Block::bordered().title("Git")),
-                    body,
-                );
-                ("q/Esc close".into(), None, None)
+                let git = self.git.as_mut().unwrap();
+                let image_area = git.draw(frame, body);
+                (git.hint(), git.status().map(str::to_owned), image_area)
             }
         };
         if let Some(message) = self.status.as_ref().or(message.as_ref()) {

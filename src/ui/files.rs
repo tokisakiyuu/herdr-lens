@@ -231,7 +231,7 @@ impl Files {
         if key.code == KeyCode::Char('y') && key.kind == KeyEventKind::Press {
             if let Some(path) = &self.preview_path {
                 self.notice = Some(
-                    match copy_target(&path.to_string_lossy(), io::stdout().lock()) {
+                    match copy_target(path.as_os_str().as_encoded_bytes(), io::stdout().lock()) {
                         Ok(()) => "Sent file path to terminal clipboard.".into(),
                         Err(error) => format!("Copy failed: {error}"),
                     },

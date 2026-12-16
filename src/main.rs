@@ -1,4 +1,6 @@
 mod context;
+mod file;
+mod git;
 mod refs;
 mod snapshot;
 mod ui;
@@ -124,7 +126,7 @@ fn open_overlay(binary: &OsStr, pane: &str, state_dir: PathBuf) -> Result<()> {
     Ok(())
 }
 
-fn copy_target(target: &str, mut output: impl Write) -> io::Result<()> {
+fn copy_target(target: impl AsRef<[u8]>, mut output: impl Write) -> io::Result<()> {
     write!(output, "\x1b]52;c;{}\x1b\\", STANDARD.encode(target))?;
     output.flush()
 }

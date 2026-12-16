@@ -162,12 +162,10 @@ impl References {
                     return Some("Move to a reference first.".into());
                 };
                 if key.code == KeyCode::Char('y') {
-                    return Some(
-                        match copy_target(&target.to_string(), io::stdout().lock()) {
-                            Ok(()) => "Sent target to terminal clipboard.".into(),
-                            Err(error) => format!("Copy failed: {error}"),
-                        },
-                    );
+                    return Some(match copy_target(target.to_string(), io::stdout().lock()) {
+                        Ok(()) => "Sent target to terminal clipboard.".into(),
+                        Err(error) => format!("Copy failed: {error}"),
+                    });
                 }
                 match target {
                     Target::Url(url) => {
