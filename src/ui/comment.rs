@@ -257,6 +257,13 @@ fn paste_to_agent(
         "pane.send_input",
         serde_json::json!({ "pane_id": pane, "text": text }),
     )?;
+    // Agents may trim a paste's trailing newlines. Add them as input keys
+    // after the paste has been accepted.
+    request(
+        "pane.send_input",
+        serde_json::json!({ "pane_id": pane, "keys": ["shift+enter", "shift+enter"] }),
+    )
+    .map_err(|error| format!("Review text was pasted, but Shift+Enter failed: {error}"))?;
     Ok(())
 }
 
@@ -352,23 +359,47 @@ mod tests {
     }
 
     #[test]
-    fn pastes_exact_payload_to_the_detected_agent_without_sending_keys() {
-        let mut methods = Vec::new();
-        paste_to_agent("w1:p1", "[file]\n\n", |method, params| {
-            assert_eq!(params["pane_id"], "w1:p1");
-            methods.push(method.to_owned());
+    fn pastes_review_then_sends_two_shift_enter_keys() {
+        let mut calls = Vec::new();
+        paste_to_agent("w1:p1", "[file]\ncomment", |method, params| {
+            calls.push((method.to_owned(), params));
             if method == "pane.get" {
                 Ok(serde_json::json!({ "pane": { "agent": "codex" } }))
             } else {
-                assert_eq!(
-                    params,
-                    serde_json::json!({ "pane_id": "w1:p1", "text": "[file]\n\n" })
-                );
                 Ok(serde_json::json!({ "type": "ok" }))
             }
         })
         .unwrap();
-        assert_eq!(methods, ["pane.get", "pane.send_input"]);
+        assert_eq!(
+            calls,
+            [
+                ("pane.get".into(), serde_json::json!({ "pane_id": "w1:p1" })),
+                (
+                    "pane.send_input".into(),
+                    serde_json::json!({ "pane_id": "w1:p1", "text": "[file]\ncomment" })
+                ),
+                (
+                    "pane.send_input".into(),
+                    serde_json::json!({ "pane_id": "w1:p1", "keys": ["shift+enter", "shift+enter"] })
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn skips_newline_keys_when_pasting_fails() {
+        let error = paste_to_agent("w1:p1", "[file]", |method, params| {
+            if method == "pane.get" {
+                return Ok(serde_json::json!({ "pane": { "agent": "codex" } }));
+            }
+            assert_eq!(
+                params,
+                serde_json::json!({ "pane_id": "w1:p1", "text": "[file]" })
+            );
+            Err("pane closed".into())
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "pane closed");
     }
 
     #[test]

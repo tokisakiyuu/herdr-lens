@@ -167,7 +167,7 @@ impl App {
                     && key.modifiers.contains(KeyModifiers::CONTROL)));
         if send_review {
             self.help = None;
-            let mut text = self
+            let text = self
                 .files
                 .as_mut()
                 .map_or_else(String::new, |files| files.review_text(base));
@@ -177,7 +177,6 @@ impl App {
                         .into(),
                 );
             } else {
-                text.push_str("\n\n");
                 match send(&context.pane_id, &text) {
                     Ok(()) => return false,
                     Err(error) => self.status = Some(format!("Could not insert review: {error}")),
@@ -883,7 +882,7 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Char('1'));
 
-        let expected = "[a.rs]\n[z.rs]\nwhole file\n[z.rs:2-3]\nfirst range\n[z.rs:4-5]\nsecond range\n[z.rs:6]\n\n";
+        let expected = "[a.rs]\n[z.rs]\nwhole file\n[z.rs:2-3]\nfirst range\n[z.rs:4-5]\nsecond range\n[z.rs:6]";
         let mut attempts = 0;
         assert!(
             app.handle_key_with(send_key('S', KeyModifiers::SHIFT), |pane, text| {
@@ -1063,7 +1062,7 @@ mod tests {
             !app.handle_key_with(send_key('s', KeyModifiers::NONE), |pane, text| {
                 calls += 1;
                 assert_eq!(pane, "w3:p7");
-                assert_eq!(text, "[code.rs]\nreview this\n\n");
+                assert_eq!(text, "[code.rs]\nreview this");
                 Ok(())
             })
         );
@@ -1072,7 +1071,7 @@ mod tests {
     }
 
     #[test]
-    fn sends_one_file_reference_with_exactly_two_trailing_newlines() {
+    fn sends_one_file_reference_as_paste_body() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("code.rs"), "code").unwrap();
         let mut app = refs_app("", root.path());
@@ -1084,7 +1083,7 @@ mod tests {
         assert!(
             !app.handle_key_with(send_key('S', KeyModifiers::SHIFT), |pane, text| {
                 assert_eq!(pane, "w3:p7");
-                assert_eq!(text.as_bytes(), b"[code.rs]\n\n");
+                assert_eq!(text.as_bytes(), b"[code.rs]");
                 sent = true;
                 Ok(())
             })
