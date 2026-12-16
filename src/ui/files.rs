@@ -576,6 +576,20 @@ impl Files {
         self.notice = None;
     }
 
+    pub fn toggle_file_tree(&mut self) {
+        if self.fullscreen {
+            self.leave();
+        } else if self.preview.is_some() {
+            self.notice = None;
+            self.fullscreen = true;
+        }
+    }
+
+    pub fn find_files(&mut self) {
+        self.leave();
+        self.search_before_edit = Some(self.query.clone());
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
         self.notice = None;
         if self.editing_search() {
@@ -640,7 +654,7 @@ impl Files {
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => self.step(false),
             KeyCode::Down | KeyCode::Char('j') => self.step(true),
-            KeyCode::Char('/') => self.search_before_edit = Some(self.query.clone()),
+            KeyCode::Char('/') => self.find_files(),
             KeyCode::Char('.') if key.kind == KeyEventKind::Press => {
                 self.show_all = !self.show_all;
                 self.refresh();

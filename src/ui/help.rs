@@ -14,7 +14,8 @@ const GROUPS: &[(&str, &[&str])] = &[
         &[
             "1 / 2 / 3       Refs / Git / Files",
             "Space           Open the context menu",
-            "Space e/f/g/r   Files / Git / Refs",
+            "Space e / f     Toggle file tree / find files",
+            "Space g / r     Git / Refs",
             "Space R/q/?     Refresh / quit / help",
             "?               Toggle help",
             "q / Esc         Close or go back",

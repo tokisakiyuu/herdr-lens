@@ -142,6 +142,21 @@ impl App {
             match self.leader_context().action(key) {
                 Some(leader::Action::Key(code)) => KeyEvent::new(code, KeyModifiers::NONE),
                 Some(leader::Action::Quit) => return false,
+                Some(leader::Action::ToggleFileTree) => {
+                    if self.tab == Tab::Files {
+                        self.files.as_mut().unwrap().toggle_file_tree();
+                    } else {
+                        self.switch_tab(Tab::Files);
+                    }
+                    self.status = None;
+                    return true;
+                }
+                Some(leader::Action::FindFiles) => {
+                    self.switch_tab(Tab::Files);
+                    self.files.as_mut().unwrap().find_files();
+                    self.status = None;
+                    return true;
+                }
                 Some(leader::Action::ClearSelections) => {
                     self.status = None;
                     self.files.as_mut().unwrap().clear_selections();
@@ -1062,10 +1077,12 @@ mod tests {
                 .map(|row| row.chars().skip(menu_start).collect::<String>())
                 .collect::<Vec<_>>()
                 .join("\n");
-            for item in items
-                .into_iter()
-                .chain(["e / f", "Send review & close", "All shortcuts"])
-            {
+            for item in items.into_iter().chain([
+                "Toggle file tree",
+                "Find files",
+                "Send review & close",
+                "All shortcuts",
+            ]) {
                 assert!(menu.contains(item), "{menu}");
             }
             assert!(!menu.contains(absent), "{menu}");
@@ -1092,7 +1109,7 @@ mod tests {
         assert_eq!(app.tab, Tab::Git);
         leader_key(&mut app, KeyCode::Char(' '));
         assert_eq!(app.tab, Tab::Git);
-        leader_key(&mut app, KeyCode::Char('f'));
+        leader_key(&mut app, KeyCode::Char('e'));
         assert_eq!(app.tab, Tab::Files);
         leader_key(&mut app, KeyCode::Char('r'));
         assert_eq!(app.tab, Tab::Refs);
@@ -1183,6 +1200,72 @@ mod tests {
             })
         );
         assert!(sent);
+    }
+
+    #[test]
+    fn leader_e_opens_the_tree_from_other_tabs_and_toggles_a_review_preview() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("code.rs"), "first\nsecond").unwrap();
+        let mut app = refs_app("", root.path());
+        for tab in ['1', '2'] {
+            press(&mut app, KeyCode::Char(tab));
+            leader_key(&mut app, KeyCode::Char('e'));
+            assert_eq!(app.tab, Tab::Files);
+            assert!(screen(&mut app).contains("Files (1)"));
+            assert!(!app.files.as_ref().unwrap().editing_search());
+        }
+
+        leader_key(&mut app, KeyCode::Char('e'));
+        assert!(!screen(&mut app).contains("Files (1)"));
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Char('v'));
+        save_comment(&mut app, "Keep this review");
+        leader_key(&mut app, KeyCode::Char('e'));
+        assert!(screen(&mut app).contains("Files (1)"));
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 1);
+        leader_key(&mut app, KeyCode::Char('e'));
+        let preview = screen(&mut app);
+        assert!(!preview.contains("Files (1)"));
+        assert!(preview.contains("Keep this review") && preview.contains("1 sel"));
+    }
+
+    #[test]
+    fn leader_e_leaves_the_tree_open_without_an_expandable_preview() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("folder")).unwrap();
+        fs::write(root.path().join("folder/code.rs"), "").unwrap();
+        let mut app = refs_app("", root.path());
+        leader_key(&mut app, KeyCode::Char('e'));
+        leader_key(&mut app, KeyCode::Char('e'));
+        assert!(screen(&mut app).contains("Files (1)"));
+        assert_eq!(app.files.as_ref().unwrap().expanded_preview_is_text(), None);
+    }
+
+    #[test]
+    fn leader_f_opens_tree_search_from_refs_and_an_expanded_preview() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("code.rs"), "code").unwrap();
+        let mut app = refs_app("", root.path());
+        leader_key(&mut app, KeyCode::Char('f'));
+        assert_eq!(app.tab, Tab::Files);
+        assert!(app.files.as_ref().unwrap().editing_search());
+        press(&mut app, KeyCode::Char('c'));
+        assert!(screen(&mut app).contains("/c · 1/1"));
+        press(&mut app, KeyCode::Enter);
+        leader_key(&mut app, KeyCode::Char('e'));
+        assert_eq!(
+            app.files.as_ref().unwrap().expanded_preview_is_text(),
+            Some(true)
+        );
+
+        leader_key(&mut app, KeyCode::Char('f'));
+        let files = app.files.as_ref().unwrap();
+        assert_eq!(files.expanded_preview_is_text(), None);
+        assert!(files.editing_search());
+        press(&mut app, KeyCode::Char('o'));
+        assert!(screen(&mut app).contains("/co · 1/1"));
+        press(&mut app, KeyCode::Esc);
+        assert!(screen(&mut app).contains("/c · 1/1"));
     }
 
     #[test]

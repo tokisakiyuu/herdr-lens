@@ -22,18 +22,20 @@ pub(super) enum Action {
     Key(KeyCode),
     Quit,
     ClearSelections,
+    ToggleFileTree,
+    FindFiles,
 }
 
 struct Binding {
-    keys: &'static str,
+    key: char,
     label: &'static str,
     action: Action,
 }
 
 impl Binding {
-    const fn key(keys: &'static str, label: &'static str, code: KeyCode) -> Self {
+    const fn key(key: char, label: &'static str, code: KeyCode) -> Self {
         Self {
-            keys,
+            key,
             label,
             action: Action::Key(code),
         }
@@ -41,50 +43,59 @@ impl Binding {
 }
 
 const GLOBAL: &[Binding] = &[
-    Binding::key("ef", "Files", KeyCode::Char('3')),
-    Binding::key("g", "Git", KeyCode::Char('2')),
-    Binding::key("r", "Refs", KeyCode::Char('1')),
-    Binding::key("s", "Send review & close", KeyCode::Char('S')),
-    Binding::key("R", "Refresh", KeyCode::Char('r')),
     Binding {
-        keys: "q",
+        key: 'e',
+        label: "Toggle file tree",
+        action: Action::ToggleFileTree,
+    },
+    Binding {
+        key: 'f',
+        label: "Find files",
+        action: Action::FindFiles,
+    },
+    Binding::key('g', "Git", KeyCode::Char('2')),
+    Binding::key('r', "Refs", KeyCode::Char('1')),
+    Binding::key('s', "Send review & close", KeyCode::Char('S')),
+    Binding::key('R', "Refresh", KeyCode::Char('r')),
+    Binding {
+        key: 'q',
         label: "Quit",
         action: Action::Quit,
     },
-    Binding::key("?", "All shortcuts", KeyCode::Char('?')),
+    Binding::key('?', "All shortcuts", KeyCode::Char('?')),
 ];
 
 const REFS: &[Binding] = &[
-    Binding::key("l", "Toggle refs list", KeyCode::Char('v')),
-    Binding::key("o", "Open selected", KeyCode::Enter),
-    Binding::key("y", "Copy selected", KeyCode::Char('y')),
+    Binding::key('l', "Toggle refs list", KeyCode::Char('v')),
+    Binding::key('o', "Open selected", KeyCode::Enter),
+    Binding::key('y', "Copy selected", KeyCode::Char('y')),
 ];
 
 const GIT: &[Binding] = &[
-    Binding::key("o", "Open in Files", KeyCode::Char('o')),
-    Binding::key("z", "Toggle expand diff", KeyCode::Char('z')),
-    Binding::key("y", "Copy file path", KeyCode::Char('y')),
+    Binding::key('o', "Open in Files", KeyCode::Char('o')),
+    Binding::key('z', "Toggle expand diff", KeyCode::Char('z')),
+    Binding::key('y', "Copy file path", KeyCode::Char('y')),
 ];
 
 const FILES_TREE: &[Binding] = &[
-    Binding::key("/", "Search files", KeyCode::Char('/')),
-    Binding::key(".", "Toggle hidden/ignored", KeyCode::Char('.')),
-    Binding::key("a", "Toggle file citation", KeyCode::Char('a')),
-    Binding::key("c", "Comment on file", KeyCode::Char('c')),
-    Binding::key("y", "Copy path", KeyCode::Char('y')),
+    Binding::key('/', "Search files", KeyCode::Char('/')),
+    Binding::key('.', "Toggle hidden/ignored", KeyCode::Char('.')),
+    Binding::key('a', "Toggle file citation", KeyCode::Char('a')),
+    Binding::key('c', "Comment on file", KeyCode::Char('c')),
+    Binding::key('y', "Copy path", KeyCode::Char('y')),
 ];
 
 const FILES_PREVIEW: &[Binding] = &[
-    Binding::key("c", "Comment (selection / file)", KeyCode::Char('c')),
-    Binding::key("a", "Toggle file citation", KeyCode::Char('a')),
-    Binding::key("y", "Copy path", KeyCode::Char('y')),
+    Binding::key('c', "Comment (selection / file)", KeyCode::Char('c')),
+    Binding::key('a', "Toggle file citation", KeyCode::Char('a')),
+    Binding::key('y', "Copy path", KeyCode::Char('y')),
 ];
 
 const TEXT_SELECTIONS: &[Binding] = &[
-    Binding::key("v", "Visual line select", KeyCode::Char('v')),
-    Binding::key("x", "Remove selection", KeyCode::Char('x')),
+    Binding::key('v', "Visual line select", KeyCode::Char('v')),
+    Binding::key('x', "Remove selection", KeyCode::Char('x')),
     Binding {
-        keys: "X",
+        key: 'X',
         label: "Clear file selections",
         action: Action::ClearSelections,
     },
@@ -113,7 +124,7 @@ impl Context {
             return None;
         }
         self.bindings()
-            .find(|binding| binding.keys.contains(ch))
+            .find(|binding| binding.key == ch)
             .map(|binding| binding.action)
     }
 
@@ -122,20 +133,15 @@ impl Context {
         let lines: Vec<_> = self
             .bindings()
             .map(|binding| {
-                let sending = binding.keys == "s" && queued > 0;
+                let sending = binding.key == 's' && queued > 0;
                 let label = if sending {
                     format!("Send review ({queued}) & close").into()
                 } else {
                     std::borrow::Cow::Borrowed(binding.label)
                 };
-                let key = if binding.keys == "ef" {
-                    "e / f"
-                } else {
-                    binding.keys
-                };
                 Line::from(vec![
                     Span::styled(
-                        format!("{key:<7}"),
+                        format!("{:<7}", binding.key),
                         Style::new()
                             .fg(if sending { theme::AMBER } else { theme::CYAN })
                             .bold(),

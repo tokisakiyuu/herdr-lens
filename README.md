@@ -12,7 +12,8 @@ comment editors, Space inserts a space.
 
 | Leader sequence | Action |
 | --- | --- |
-| `Space e` / `Space f` | Files |
+| `Space e` | Open the file tree, or toggle between the tree and the selected file’s expanded preview |
+| `Space f` | Open the file tree and start searching |
 | `Space g` / `Space r` | Git / Refs |
 | `Space s` | Insert the queued review and close Rimuru |
 | `Space R` / `Space q` / `Space ?` | Refresh / quit Rimuru / show all shortcuts |
