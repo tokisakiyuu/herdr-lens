@@ -410,7 +410,7 @@ impl App {
             spans.push(review_badge(count));
         }
         spans.push(Span::styled(
-            " Space ?  q quit ",
+            " Space ? ",
             Style::new().fg(theme::BLUE).bold(),
         ));
         let line = Line::from(spans);
@@ -487,21 +487,11 @@ impl App {
             format!(" Review {count} "),
             Style::new().fg(theme::AMBER).bold(),
         );
-        let mut right = vec![space];
-        let width = usize::from(footer.width);
-        if count > 0 && right[0].width() + review.width() <= width {
-            right.insert(0, review);
-        }
-        let editing = self.tab == Tab::Files
-            && self
-                .files
-                .as_ref()
-                .is_some_and(|files| files.editing_comment() || files.editing_search());
-        let quit = Span::styled(" q quit ", Style::new().fg(theme::MUTED));
-        if !editing && right.iter().map(Span::width).sum::<usize>() + quit.width() <= width {
-            right.insert(0, quit);
-        }
-        let right = Line::from(right);
+        let right = if count > 0 && space.width() + review.width() <= usize::from(footer.width) {
+            Line::from(vec![review, space])
+        } else {
+            Line::from(space)
+        };
         let right_width = right.width().min(usize::from(footer.width)) as u16;
         let split = footer.width - right_width;
         frame.render_widget(
@@ -771,6 +761,7 @@ mod tests {
         assert!(footer.starts_with(" src/code.rs · Ln 2/3 · 1 sel"));
         assert!(footer.ends_with(" Review 1  Space "));
         assert!(!footer.contains("Esc") && !footer.contains("j/k") && !footer.contains("? help"));
+        assert!(!footer.contains("q quit"));
 
         press(&mut app, KeyCode::Char('v'));
         press(&mut app, KeyCode::Down);
@@ -813,7 +804,9 @@ mod tests {
         );
         press(&mut app, KeyCode::Char('2'));
         let git = screen(&mut app);
-        assert!(git.lines().last().unwrap().ends_with(" Review 1  Space "));
+        let footer = git.lines().last().unwrap();
+        assert!(footer.ends_with(" Review 1  Space "));
+        assert!(!footer.contains("q quit"));
         assert!(!git.lines().next().unwrap().contains("Review"));
     }
 
@@ -829,7 +822,7 @@ mod tests {
         let tree = screen(&mut app);
         let footer = tree.lines().last().unwrap();
         assert!(footer.starts_with(" code.rs · 2 files") && footer.ends_with(" Space "));
-        assert!(!footer.contains("Review"));
+        assert!(!footer.contains("Review") && !footer.contains("q quit"));
         for ch in "/pic".chars() {
             press(&mut app, KeyCode::Char(ch));
         }
@@ -1104,7 +1097,7 @@ mod tests {
             assert!(!menu.contains(absent), "{menu}");
             if app.tab == Tab::Refs {
                 assert!(rows[0].starts_with("TOP"));
-                assert!(rows[19].contains("Space ?"));
+                assert!(rows[19].ends_with(" Space ? "));
             }
             press(&mut app, KeyCode::Esc);
             assert!(!app.leader_open);
