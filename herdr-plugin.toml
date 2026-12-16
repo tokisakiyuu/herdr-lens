@@ -1,0 +1,21 @@
+id = "rimuru-tui"
+name = "Rimuru Agent Harness"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "Inspect references in an agent session"
+platforms = ["linux", "macos"]
+
+[[build]]
+command = ["cargo", "build", "--release", "--locked"]
+
+[[actions]]
+id = "open"
+title = "Open Rimuru Harness"
+contexts = ["pane"]
+command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/rimuru-tui" open']
+
+[[panes]]
+id = "harness"
+title = "Rimuru Harness"
+placement = "overlay"
+command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/rimuru-tui"']
