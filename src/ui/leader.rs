@@ -132,7 +132,16 @@ impl Context {
             .map(|binding| binding.action)
     }
 
-    pub fn draw(self, frame: &mut Frame, queued: usize) {
+    pub fn click(self, rows: Rect, position: ratatui::layout::Position) -> Option<KeyCode> {
+        if !rows.contains(position) {
+            return None;
+        }
+        self.bindings()
+            .nth(usize::from(position.y - rows.y))
+            .map(|binding| KeyCode::Char(binding.key))
+    }
+
+    pub fn draw(self, frame: &mut Frame, queued: usize) -> Rect {
         let bounds = frame.area();
         let lines: Vec<_> = self
             .bindings()
@@ -165,7 +174,7 @@ impl Context {
             .min(usize::from(bounds.width.saturating_sub(1))) as u16;
         let height = (lines.len() as u16 + 2).min(bounds.height.saturating_sub(1));
         if width < 5 || height < 3 {
-            return;
+            return Rect::default();
         }
         let area = Rect::new(
             bounds.right() - width - 1,
@@ -174,15 +183,14 @@ impl Context {
             height,
         );
         theme::paint(frame, area, theme::PANEL);
-        frame.render_widget(
-            Paragraph::new(lines).block(
-                Block::bordered()
-                    .border_type(BorderType::Rounded)
-                    .border_style(Style::new().fg(theme::BLUE))
-                    .title(Line::styled(" Space ", Style::new().fg(theme::CYAN).bold()))
-                    .padding(Padding::horizontal(1)),
-            ),
-            area,
-        );
+        let border = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().fg(theme::BLUE))
+            .title(Line::styled(" Space ", Style::new().fg(theme::CYAN).bold()))
+            .padding(Padding::horizontal(1));
+        let rows = border.inner(area);
+        frame.render_widget(Paragraph::new(lines).block(border), area);
+        // Accept clicks in the row padding as well as on its label.
+        Rect::new(area.x + 1, rows.y, area.width - 2, rows.height)
     }
 }

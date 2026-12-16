@@ -3,7 +3,7 @@ use std::{io, path::PathBuf};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::Style,
     text::{Line, Span},
     widgets::{List, ListItem, ListState, Paragraph, Wrap},
@@ -18,6 +18,7 @@ use crate::{
 
 use super::{
     display_text,
+    mouse::{self, ListHit},
     preview::{Picture, Preview},
     theme,
 };
@@ -38,6 +39,8 @@ pub(super) struct GitView {
     scroll: DiffScroll,
     fullscreen: bool,
     notice: Option<String>,
+    list_hit: ListHit,
+    detail_area: Rect,
 }
 
 impl GitView {
@@ -52,6 +55,8 @@ impl GitView {
             scroll: DiffScroll::default(),
             fullscreen: false,
             notice: None,
+            list_hit: ListHit::default(),
+            detail_area: Rect::default(),
         };
         view.refresh(context);
         view
@@ -64,6 +69,7 @@ impl GitView {
                     .map(|change| (change.group, change.path.clone()))
             })
             .flatten();
+        self.list_hit.follow();
         self.root.clone_from(&context.git_root);
         self.scan_error = None;
         self.notice = None;
@@ -141,7 +147,38 @@ impl GitView {
             });
     }
 
+    pub fn mouse(&mut self, action: mouse::Action, at: Position) {
+        if let Some(row) = self.list_hit.row(at) {
+            match action {
+                mouse::Action::Click if self.list_rows.binary_search(&row).is_ok() => {
+                    if self.list.selected() != Some(row) {
+                        self.notice = None;
+                        self.list.select(Some(row));
+                        self.load_detail();
+                    }
+                }
+                mouse::Action::Scroll(delta) => {
+                    let count = self.list_rows.last().map_or(0, |row| row + 1);
+                    self.list_hit.scroll(delta, count);
+                }
+                _ => {}
+            }
+        } else if self.detail_area.contains(at) {
+            match action {
+                mouse::Action::Click if self.detail.is_some() => self.fullscreen = true,
+                mouse::Action::Scroll(delta) => {
+                    if let Some(Detail::Patch(diff)) = &self.detail {
+                        let max = diff.lines.len().saturating_sub(self.scroll.page.max(1));
+                        self.scroll.top = self.scroll.top.saturating_add_signed(delta).min(max);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn step(&mut self, forward: bool) {
+        self.list_hit.follow();
         if let Some(index) = self.selected_index() {
             let next = if forward {
                 (index + 1).min(self.changes.len() - 1)
@@ -230,6 +267,8 @@ impl GitView {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) -> Option<Rect> {
+        self.list_hit.area = Rect::default();
+        self.detail_area = Rect::default();
         if self.changes.is_empty() {
             let message = if let Some(error) = &self.scan_error {
                 display_text(error)
@@ -253,6 +292,7 @@ impl GitView {
             self.draw_list(frame, list);
             detail
         };
+        self.detail_area = detail;
         self.draw_detail(frame, detail)
     }
 
@@ -299,11 +339,14 @@ impl GitView {
             spans.push(Span::raw(name));
             items.push(ListItem::new(Line::from(spans)));
         }
-        frame.render_stateful_widget(
+        let count = items.len();
+        self.list_hit.draw(
+            frame,
             List::new(items)
                 .highlight_symbol("▎ ")
                 .highlight_style(theme::SELECTION),
             area,
+            count,
             &mut self.list,
         );
     }

@@ -24,7 +24,11 @@ use crate::{
     snapshot::Snapshot,
 };
 
-use super::{display_text, theme};
+use super::{
+    display_text,
+    mouse::{self, ListHit},
+    theme,
+};
 
 pub(super) enum Action {
     None,
@@ -43,6 +47,10 @@ pub struct References {
     show_list: bool,
     list_focused: bool,
     browser_access: BrowserAccess,
+    snapshot_area: Rect,
+    drawer_area: Rect,
+    tooltip_area: Rect,
+    list_hit: ListHit,
 }
 
 impl References {
@@ -75,6 +83,10 @@ impl References {
             cursor: Position::ORIGIN,
             show_list: false,
             list_focused: false,
+            snapshot_area: Rect::default(),
+            drawer_area: Rect::default(),
+            tooltip_area: Rect::default(),
+            list_hit: ListHit::default(),
             browser_access: browser_access(cfg!(target_os = "macos"), |name| env::var_os(name)),
         };
         if !view.occurrences.is_empty() {
@@ -111,6 +123,9 @@ impl References {
             next.jump_to(0);
         } else {
             next.sync_list();
+        }
+        if interacted {
+            next.list_hit = std::mem::take(&mut self.list_hit);
         }
         *self = next;
     }
@@ -156,14 +171,63 @@ impl References {
                         },
                     );
                 }
-                return match target {
-                    Target::Url(url) => {
-                        Action::Notice(activate_url(&url, self.browser_access, open_url))
-                    }
-                    Target::File { path, location } => Action::OpenFile { path, location },
-                };
+                return self.open_current();
             }
             _ => self.move_cursor(key.code, size),
+        }
+        Action::None
+    }
+
+    fn open_current(&self) -> Action {
+        match self.current().map(|reference| reference.target.clone()) {
+            Some(Target::Url(url)) => {
+                Action::Notice(activate_url(&url, self.browser_access, open_url))
+            }
+            Some(Target::File { path, location }) => Action::OpenFile { path, location },
+            None => Action::None,
+        }
+    }
+
+    pub fn mouse(&mut self, action: mouse::Action, at: Position) -> Action {
+        if action == mouse::Action::Click && self.tooltip_area.contains(at) {
+            return self.open_current();
+        }
+        if self.drawer_area.contains(at) {
+            match action {
+                mouse::Action::Scroll(delta) => {
+                    let count = self.entries.last().map_or(0, |&(_, row)| row + 1);
+                    self.list_hit.scroll(delta, count);
+                }
+                mouse::Action::Click => {
+                    if let Some(row) = self.list_hit.row(at)
+                        && let Ok(entry) = self.entries.binary_search_by_key(&row, |&(_, row)| row)
+                    {
+                        if self.list.selected() == Some(row) {
+                            return self.open_current();
+                        }
+                        self.list_focused = true;
+                        let viewport = std::mem::take(&mut self.list_hit);
+                        self.jump_to(self.entries[entry].0);
+                        self.list_hit = viewport;
+                    }
+                }
+                _ => {}
+            }
+        } else if action == mouse::Action::Click && self.snapshot_area.contains(at) {
+            self.list_focused = false;
+            let x = at.x - self.snapshot_area.x;
+            let y = at.y - self.snapshot_area.y;
+            if self
+                .current()
+                .is_some_and(|reference| reference.y == y && reference.columns.contains(&x))
+            {
+                return self.open_current();
+            }
+            self.cursor = Position::new(x, y);
+            if let Some(reference) = self.current() {
+                self.cursor.x = reference.columns.start;
+            }
+            self.sync_list();
         }
         Action::None
     }
@@ -198,6 +262,7 @@ impl References {
     }
 
     fn sync_list(&mut self) {
+        self.list_hit.follow();
         let index = self.current().and_then(|reference| {
             let target = &reference.target;
             self.entries
@@ -260,24 +325,37 @@ impl References {
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, capture: &PaneCapture, hud_y: u16) {
         self.draw_snapshot(frame, area, &capture.snapshot);
+        let (width, height) = capture.snapshot.size();
+        self.snapshot_area = Rect::new(
+            area.x,
+            area.y,
+            area.width.min(width),
+            area.height.min(height),
+        );
+        self.drawer_area = Rect::default();
         let mut tooltip_area = area;
         if self.show_list && !area.is_empty() {
             let width = ((u32::from(area.width) * 2 / 5) as u16)
                 .max(22)
                 .min(area.width);
-            let top = area.y + u16::from(hud_y == area.y);
-            let bottom = area.bottom() - u16::from(hud_y != area.y);
-            let drawer = Rect::new(area.right() - width, top, width, bottom.saturating_sub(top));
+            // Keep list rows in place when the HUD moves between the top and bottom.
+            let drawer = Rect::new(
+                area.right() - width,
+                area.y + 1,
+                width,
+                area.height.saturating_sub(2),
+            );
             let base = capture
                 .context
                 .working_dir()
                 .or(capture.context.git_root.as_deref());
+            self.drawer_area = drawer;
             self.draw_list(frame, drawer, base);
             if drawer.x.saturating_sub(area.x) >= 18 {
                 tooltip_area.width = drawer.x - area.x;
             }
         }
-        self.draw_tooltip(frame, tooltip_area, hud_y);
+        self.tooltip_area = self.draw_tooltip(frame, tooltip_area, hud_y);
     }
 
     fn draw_snapshot(&self, frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
@@ -341,12 +419,12 @@ impl References {
         }
     }
 
-    fn draw_tooltip(&self, frame: &mut Frame, area: Rect, hud_y: u16) {
+    fn draw_tooltip(&self, frame: &mut Frame, area: Rect, hud_y: u16) -> Rect {
         let Some(reference) = self.current() else {
-            return;
+            return Rect::default();
         };
         if area.width < 8 || area.height < 3 {
-            return;
+            return Rect::default();
         }
         let anchor = area.y + reference.y.min(area.height - 1);
         let first = if (area.y..anchor).contains(&hud_y) {
@@ -363,7 +441,7 @@ impl References {
         let room_below = last - anchor - 1;
         let room = room_above.max(room_below);
         if room < 3 {
-            return;
+            return Rect::default();
         }
         let target = display_text(&reference.target.to_string());
         let hint = match &reference.target {
@@ -404,6 +482,7 @@ impl References {
             .border_style(Style::new().fg(reference_color(reference.target.kind())))
             .padding(Padding::horizontal(1));
         frame.render_widget(Paragraph::new(lines).block(border), bubble);
+        bubble
     }
 
     fn draw_list(&mut self, frame: &mut Frame, area: Rect, base: Option<&Path>) {
@@ -433,11 +512,14 @@ impl References {
             let label = base.map_or_else(|| target.to_string(), |base| target.label(base));
             items.push(ListItem::new(display_text(&label)));
         }
-        frame.render_stateful_widget(
+        let count = items.len();
+        self.list_hit.draw(
+            frame,
             List::new(items)
                 .highlight_symbol("▎ ")
                 .highlight_style(theme::SELECTION),
             area,
+            count,
             &mut self.list,
         );
     }
@@ -690,7 +772,9 @@ mod tests {
         ));
         let mut terminal = Terminal::new(TestBackend::new(50, 10)).unwrap();
         terminal
-            .draw(|frame| view.draw_tooltip(frame, frame.area(), 9))
+            .draw(|frame| {
+                view.draw_tooltip(frame, frame.area(), 9);
+            })
             .unwrap();
         let row = terminal.backend().buffer().content()[150..200]
             .iter()
@@ -772,7 +856,9 @@ mod tests {
         ] {
             view.occurrences[0].target = target;
             terminal
-                .draw(|frame| view.draw_tooltip(frame, frame.area(), 9))
+                .draw(|frame| {
+                    view.draw_tooltip(frame, frame.area(), 9);
+                })
                 .unwrap();
             let buffer = terminal.backend().buffer();
             assert_eq!(buffer[(2, 2)].symbol(), "╭");
@@ -796,7 +882,9 @@ mod tests {
         let view = References::new(&capture);
         let mut terminal = Terminal::new(TestBackend::new(12, 6)).unwrap();
         terminal
-            .draw(|frame| view.draw_tooltip(frame, Rect::new(2, 0, 8, 6), 5))
+            .draw(|frame| {
+                view.draw_tooltip(frame, Rect::new(2, 0, 8, 6), 5);
+            })
             .unwrap();
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(2, 0)].symbol(), "╭");
@@ -807,7 +895,9 @@ mod tests {
 
         for area in [Rect::new(2, 0, 7, 6), Rect::new(2, 1, 8, 3)] {
             terminal
-                .draw(|frame| view.draw_tooltip(frame, area, 4))
+                .draw(|frame| {
+                    view.draw_tooltip(frame, area, 4);
+                })
                 .unwrap();
             assert!(
                 terminal

@@ -7,7 +7,7 @@ use std::{
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Padding, Paragraph},
@@ -25,7 +25,7 @@ use crate::refs::FileLocation;
 use super::{
     super::{
         comment::{Comment, Outcome},
-        theme,
+        mouse, theme,
     },
     markdown::{self, Markdown},
     rows::{Card, CardContent, DisplayRow, Projection, wrap_comment},
@@ -135,6 +135,11 @@ pub(super) struct TextPreview {
     horizontal: u16,
     page: usize,
     initial: bool,
+    mouse_area: Rect,
+    card_x: u16,
+    drag_start: Option<(usize, RangeInclusive<usize>)>,
+    dragging: bool,
+    manual_scroll: bool,
 }
 
 impl TextPreview {
@@ -192,6 +197,11 @@ impl TextPreview {
             horizontal: 0,
             page: 1,
             initial: true,
+            mouse_area: Rect::default(),
+            card_x: 0,
+            drag_start: None,
+            dragging: false,
+            manual_scroll: false,
         }
     }
 
@@ -377,9 +387,15 @@ impl TextPreview {
         else {
             return false;
         };
+        self.edit_comment(index, path, base);
+        true
+    }
+
+    fn edit_comment(&mut self, index: usize, path: &Path, base: Option<&Path>) {
         let range = self.selections[index].range();
         self.move_source(range.1 - 1, true);
         self.card_focus = None;
+        self.manual_scroll = false;
         let selection = &self.selections[index];
         self.editor = Some(InlineEditor {
             selection: index,
@@ -390,7 +406,6 @@ impl TextPreview {
                 selection.comment.as_deref().unwrap_or_default(),
             ),
         });
-        true
     }
 
     pub(super) fn editing_comment(&self) -> bool {
@@ -471,7 +486,15 @@ impl TextPreview {
                     let lines =
                         wrap_comment(text, usize::from(self.card_width.saturating_sub(4).max(1)));
                     let height = lines.len() + 2;
-                    Some((after, CardContent::Comment { label, lines }, height))
+                    Some((
+                        after,
+                        CardContent::Comment {
+                            selection: index,
+                            label,
+                            lines,
+                        },
+                        height,
+                    ))
                 }),
         )
     }
@@ -506,6 +529,7 @@ impl TextPreview {
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent) {
+        self.manual_scroll = false;
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let last = self.display_len() - 1;
         let previous_focus = self.card_focus.take();
@@ -583,6 +607,88 @@ impl TextPreview {
         self.keep_cursor_visible(&self.projection());
     }
 
+    pub(super) fn mouse(
+        &mut self,
+        action: mouse::Action,
+        at: Position,
+        path: &Path,
+        base: Option<&Path>,
+    ) -> bool {
+        if action == mouse::Action::Release {
+            let active = self.drag_start.take().is_some();
+            if self.dragging {
+                self.dragging = false;
+                self.lock_visual();
+            }
+            return active;
+        }
+        if self.mouse_area.is_empty() || self.editing_comment() {
+            return false;
+        }
+        let dragging = action == mouse::Action::Drag && self.drag_start.is_some();
+        if !dragging && !self.mouse_area.contains(at) {
+            return false;
+        }
+        let projection = self.projection();
+        let y = at.y.clamp(self.mouse_area.y, self.mouse_area.bottom() - 1);
+        let position = self.vertical + usize::from(y - self.mouse_area.y);
+        match action {
+            mouse::Action::Click => {
+                self.drag_start = None;
+                self.dragging = false;
+                self.manual_scroll = false;
+                self.card_focus = None;
+                if position < projection.len {
+                    match projection.row_at(position) {
+                        DisplayRow::Content(row) => {
+                            self.move_display(row);
+                            self.drag_start = Some((row, self.source_rows(row)));
+                        }
+                        DisplayRow::Card(index) if at.x >= self.card_x => {
+                            if let CardContent::Comment { selection, .. } =
+                                projection.cards[index].content
+                            {
+                                self.edit_comment(selection, path, base);
+                            }
+                        }
+                        DisplayRow::Card(_) => {}
+                    }
+                }
+            }
+            mouse::Action::Drag if dragging => {
+                let position = position.min(projection.len - 1);
+                let row = projection.content_near(position, false);
+                let (start, anchor) = self.drag_start.as_ref().unwrap();
+                if self.dragging || row != *start {
+                    self.visual = Some(anchor.clone());
+                    self.dragging = true;
+                    self.manual_scroll = false;
+                    self.move_display(row);
+                }
+            }
+            mouse::Action::Scroll(delta) => {
+                self.manual_scroll = true;
+                self.card_focus = None;
+                let page = self.page.max(1);
+                self.vertical = self
+                    .vertical
+                    .saturating_add_signed(delta)
+                    .min(projection.len.saturating_sub(page));
+                let end = (self.vertical + page).min(projection.len) - 1;
+                let cursor = projection.content_position(self.display_cursor());
+                if cursor < self.vertical || cursor > end {
+                    let position = cursor.clamp(self.vertical, end);
+                    self.move_display(projection.content_near(position, cursor < self.vertical));
+                    if matches!(projection.row_at(position), DisplayRow::Card(_)) {
+                        self.card_focus = Some(position);
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn cache_through(&mut self, end: usize) {
         let Some(cache) = self.syntax.as_mut() else {
             return;
@@ -595,6 +701,7 @@ impl TextPreview {
     }
 
     pub(super) fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        self.mouse_area = area;
         if area.is_empty() {
             return;
         }
@@ -607,6 +714,7 @@ impl TextPreview {
         };
         let [numbers, code] =
             Layout::horizontal([Constraint::Length(number_width), Constraint::Min(0)]).areas(area);
+        self.card_x = code.x;
         if self.card_width != code.width {
             self.card_focus = None;
             self.card_width = code.width;
@@ -644,7 +752,11 @@ impl TextPreview {
             }
         }
         let projection = self.projection();
-        self.keep_cursor_visible(&projection);
+        if self.manual_scroll {
+            self.vertical = self.vertical.min(projection.len.saturating_sub(self.page));
+        } else {
+            self.keep_cursor_visible(&projection);
+        }
         let end = (self.vertical + self.page).min(projection.len);
         if self.rendered().is_none() {
             self.cache_through(projection.content_near(end - 1, false) + 1);
@@ -699,7 +811,7 @@ impl TextPreview {
                     let card_end = end.min(card.top + card.height);
                     let rect = Rect::new(code.x, y, code.width, (card_end - position) as u16);
                     match &card.content {
-                        CardContent::Comment { label, lines } => {
+                        CardContent::Comment { label, lines, .. } => {
                             draw_saved_comment(frame, rect, card, position, label, lines);
                         }
                         CardContent::Editor => {

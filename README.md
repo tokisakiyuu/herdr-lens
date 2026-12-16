@@ -23,6 +23,16 @@ The menu also lists actions for the active view, such as `Space l` for the
 Refs drawer, `Space o` to open a reference or changed file, `Space /` to
 search the file tree, and `Space c` to comment in Files.
 
+Mouse and touch via terminal mouse events work in the overlay. Click tabs
+or the `Space` / `?` controls, choose a Leader row, or click the Review count
+to insert queued feedback and close Rimuru. Click outside a menu to dismiss
+it, and wheel over help, reference and file lists, diffs, or previews to
+scroll. In Refs, tap a reference to select it, then tap it again or tap its
+tooltip to open it. In Files, tap a directory to toggle it, tap a file to
+preview it, and tap the selected file to expand it. Click a preview row to
+move the cursor, drag across rows and release to queue a selection, or
+click a saved comment to edit it.
+
 In Refs, cyan marks URLs and OSC 8 hyperlinks, yellow marks file locations,
 and green marks existing files. The snapshot keeps its original terminal
 coordinates and ANSI colors, with a floating status badge and target tooltip.

@@ -1,7 +1,7 @@
 use crossterm::event::KeyCode;
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout},
+    layout::{Constraint, Layout, Rect},
     style::Style,
     text::{Line, Span},
     widgets::Paragraph,
@@ -73,17 +73,22 @@ const GROUPS: &[(&str, &[&str])] = &[
 pub(super) struct Help {
     offset: u16,
     max_offset: u16,
+    pub area: Rect,
 }
 
 impl Help {
     pub fn scroll(&mut self, key: KeyCode) {
         match key {
-            KeyCode::Up | KeyCode::Char('k') => self.offset = self.offset.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.offset = (self.offset + 1).min(self.max_offset)
-            }
+            KeyCode::Up | KeyCode::Char('k') => self.scroll_rows(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.scroll_rows(1),
             _ => {}
         }
+    }
+
+    pub fn scroll_rows(&mut self, delta: isize) {
+        self.offset = usize::from(self.offset)
+            .saturating_add_signed(delta)
+            .min(usize::from(self.max_offset)) as u16;
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
@@ -104,6 +109,7 @@ impl Help {
         let width = lines.iter().map(Line::width).max().unwrap_or_default() + 4;
         let width = width.max(title.width() + 2) as u16;
         let area = theme::centered(frame.area(), width, lines.len() as u16 + 3);
+        self.area = area;
         theme::paint(frame, area, theme::MODAL);
         let [header, body] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);

@@ -3,16 +3,23 @@ mod files;
 mod git;
 mod help;
 mod leader;
+mod mouse;
 mod preview;
 mod references;
 mod theme;
 
 use std::{io, path::PathBuf, sync::mpsc, thread, time::Duration};
 
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::{
+    event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+        KeyModifiers,
+    },
+    execute,
+};
 use ratatui::{
     DefaultTerminal, Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::Style,
     text::{Line, Span},
 };
@@ -39,6 +46,53 @@ pub(super) enum Tab {
     Files,
 }
 
+struct MouseCapture;
+
+impl Drop for MouseCapture {
+    fn drop(&mut self) {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+    }
+}
+
+#[derive(Default)]
+struct Chrome {
+    areas: Vec<Rect>,
+    buttons: Vec<(Rect, KeyCode)>,
+}
+
+impl Chrome {
+    fn record(
+        &mut self,
+        area: Rect,
+        line: &Line<'_>,
+        keys: impl IntoIterator<Item = Option<KeyCode>>,
+    ) {
+        self.areas.push(area);
+        let mut x = area.x;
+        for (span, key) in line.spans.iter().zip(keys) {
+            let width = span.width().min(usize::from(area.right() - x)) as u16;
+            if let Some(key) = key {
+                self.buttons
+                    .push((Rect::new(x, area.y, width, area.height), key));
+            }
+            x += width;
+        }
+    }
+
+    fn key_at(&self, at: Position) -> Option<KeyCode> {
+        self.buttons
+            .iter()
+            .find_map(|(area, key)| area.contains(at).then_some(*key))
+    }
+}
+
+const TAB_KEYS: [Option<KeyCode>; 4] = [
+    None,
+    Some(KeyCode::Char('1')),
+    Some(KeyCode::Char('2')),
+    Some(KeyCode::Char('3')),
+];
+
 pub struct App {
     overlay: Overlay,
     tab: Tab,
@@ -48,6 +102,8 @@ pub struct App {
     status: Option<String>,
     help: Option<Help>,
     leader_open: bool,
+    leader_rows: Rect,
+    chrome: Chrome,
 }
 
 impl App {
@@ -63,12 +119,16 @@ impl App {
             status: None,
             help: None,
             leader_open: false,
+            leader_rows: Rect::default(),
+            chrome: Chrome::default(),
         };
         app.switch_tab(startup);
         app
     }
 
     pub fn run(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
+        let _mouse_capture = MouseCapture;
+        execute!(io::stdout(), EnableMouseCapture)?;
         let mut graphics = KittyOutput::new(io::stdout());
         let result = self.run_loop(terminal, &mut graphics);
         let cleanup = graphics.clear();
@@ -128,10 +188,83 @@ impl App {
                         }
                         continue 'render;
                     }
+                    Event::Mouse(mouse) => {
+                        if let Some((action, at)) = mouse::Action::from_event(mouse) {
+                            interacted = true;
+                            if !self.handle_mouse(action, at, comment::send_to_pane) {
+                                return Ok(());
+                            }
+                            continue 'render;
+                        }
+                    }
                     _ => {}
                 }
             }
         }
+    }
+
+    fn handle_mouse(
+        &mut self,
+        action: mouse::Action,
+        at: Position,
+        send: impl FnOnce(&str, &str) -> crate::Result<()>,
+    ) -> bool {
+        use mouse::Action::{Click, Scroll};
+        let key_event = |key| KeyEvent::new(key, KeyModifiers::NONE);
+        if self.leader_open {
+            if action == Click {
+                if let Some(key) = self.leader_context().click(self.leader_rows, at) {
+                    return self.handle_key_with(key_event(key), send);
+                }
+                self.leader_open = false;
+            }
+            return true;
+        }
+        if let Some(help) = &mut self.help {
+            if help.area.contains(at) {
+                if let Scroll(delta) = action {
+                    help.scroll_rows(delta);
+                }
+            } else if action == Click {
+                self.help = None;
+            }
+            return true;
+        }
+        let files_editing = self.tab == Tab::Files
+            && self
+                .files
+                .as_ref()
+                .is_some_and(|files| files.editing_search() || files.editing_comment());
+        if self.chrome.areas.iter().any(|area| area.contains(at))
+            && !matches!(action, mouse::Action::Drag | mouse::Action::Release)
+        {
+            if action == Click
+                && !files_editing
+                && let Some(key) = self.chrome.key_at(at)
+            {
+                return self.handle_key_with(key_event(key), send);
+            }
+            return true;
+        }
+        match self.tab {
+            Tab::Refs => {
+                if action == Click {
+                    self.status = None;
+                }
+                let action = self.refs.mouse(action, at);
+                self.apply_reference_action(action);
+            }
+            Tab::Git => self.git.as_mut().unwrap().mouse(action, at),
+            Tab::Files => {
+                let context = &self.overlay.capture.context;
+                let base = context
+                    .git_root
+                    .as_deref()
+                    .or_else(|| context.working_dir());
+                self.files.as_mut().unwrap().mouse(action, at, base);
+            }
+        }
+        true
     }
 
     fn start_osc8_capture(&self) -> Option<mpsc::Receiver<snapshot::Snapshot>> {
@@ -297,18 +430,22 @@ impl App {
             KeyCode::Esc => return false,
             KeyCode::Char('r') if key.kind == KeyEventKind::Press => self.refresh(),
             _ if self.tab == Tab::Refs => {
-                match self
+                let action = self
                     .refs
-                    .handle_key(key, self.overlay.capture.snapshot.size())
-                {
-                    Action::None => {}
-                    Action::Notice(message) => self.status = Some(message),
-                    Action::OpenFile { path, location } => self.open_file(path, location),
-                }
+                    .handle_key(key, self.overlay.capture.snapshot.size());
+                self.apply_reference_action(action);
             }
             _ => {}
         }
         true
+    }
+
+    fn apply_reference_action(&mut self, action: Action) {
+        match action {
+            Action::None => {}
+            Action::Notice(message) => self.status = Some(message),
+            Action::OpenFile { path, location } => self.open_file(path, location),
+        }
     }
 
     fn open_file(&mut self, path: PathBuf, location: FileLocation) {
@@ -387,6 +524,8 @@ impl App {
     }
 
     fn draw(&mut self, frame: &mut Frame) -> Option<Rect> {
+        self.chrome.areas.clear();
+        self.chrome.buttons.clear();
         let area = frame.area();
         let image_area = if self.tab == Tab::Refs {
             if area.is_empty() {
@@ -409,7 +548,7 @@ impl App {
         }
         if self.leader_open {
             let queued = self.files.as_ref().map_or(0, Files::queued_count);
-            self.leader_context().draw(frame, queued);
+            self.leader_rows = self.leader_context().draw(frame, queued);
             return None;
         }
         image_area
@@ -442,12 +581,13 @@ impl App {
         .collect()
     }
 
-    fn draw_hud(&self, frame: &mut Frame, area: Rect, y: u16) {
+    fn draw_hud(&mut self, frame: &mut Frame, area: Rect, y: u16) {
         let mut spans = vec![Span::styled(
             format!(" {} ", self.agent_badge()),
             Style::new().fg(theme::GREEN),
         )];
         spans.extend(self.tab_spans());
+        let mut keys = TAB_KEYS.to_vec();
         if let Some(count) = self
             .files
             .as_ref()
@@ -455,15 +595,16 @@ impl App {
             .filter(|&count| count > 0)
         {
             spans.push(review_badge(count));
+            keys.push(Some(KeyCode::Char('S')));
         }
-        spans.push(Span::styled(
-            " Space ? ",
-            Style::new().fg(theme::BLUE).bold(),
-        ));
+        spans.push(Span::styled(" Space ", Style::new().fg(theme::BLUE).bold()));
+        spans.push(Span::styled("? ", Style::new().fg(theme::BLUE).bold()));
+        keys.extend([Some(KeyCode::Char(' ')), Some(KeyCode::Char('?'))]);
         let line = Line::from(spans);
         let width = line.width().min(usize::from(area.width)) as u16;
         let hud = Rect::new(area.right() - width, y, width, 1);
         theme::paint(frame, hud, theme::BAR);
+        self.chrome.record(hud, &line, keys);
         frame.render_widget(line, hud);
         if let Some(status) = &self.status {
             let status = display_text(status);
@@ -482,6 +623,7 @@ impl App {
             };
             if let Some((x, y)) = position {
                 let notice = Rect::new(x, y, width, 1);
+                self.chrome.areas.push(notice);
                 theme::paint(frame, notice, theme::BAR);
                 frame.render_widget(
                     Line::styled(format!(" {status} "), Style::new().fg(theme::CYAN)),
@@ -508,7 +650,9 @@ impl App {
         if let Some(branch) = &self.overlay.capture.context.git_branch {
             spans.push(Span::raw(format!(" · {}", display_text(branch))));
         }
-        frame.render_widget(Line::from(spans), header);
+        let line = Line::from(spans);
+        self.chrome.record(header, &line, TAB_KEYS);
+        frame.render_widget(line, header);
 
         let (left, image_area) = if self.tab == Tab::Files {
             let files = self.files.as_mut().unwrap();
@@ -548,10 +692,15 @@ impl App {
                 ..footer
             },
         );
-        frame.render_widget(
-            right,
-            Rect::new(footer.x + split, footer.y, right_width, footer.height),
+        let right_area = Rect::new(footer.x + split, footer.y, right_width, footer.height);
+        let keys = [Some(KeyCode::Char('S')), Some(KeyCode::Char(' '))];
+        self.chrome.areas.push(footer);
+        self.chrome.record(
+            right_area,
+            &right,
+            keys.into_iter().skip(2 - right.spans.len()),
         );
+        frame.render_widget(right, right_area);
         image_area
     }
 }
@@ -1507,6 +1656,301 @@ mod tests {
         let commands = String::from_utf8(bytes).unwrap();
         let (first, second) = commands.split_once("\x1b_Ga=d,d=a,q=2\x1b\\").unwrap();
         assert!(first.contains("\x1b_Ga=T") && second.contains("\x1b_Ga=T"));
+    }
+
+    fn mouse_event(
+        kind: crossterm::event::MouseEventKind,
+        at: Position,
+    ) -> (mouse::Action, Position) {
+        mouse::Action::from_event(crossterm::event::MouseEvent {
+            kind,
+            column: at.x,
+            row: at.y,
+            modifiers: KeyModifiers::NONE,
+        })
+        .unwrap()
+    }
+
+    fn event_at(app: &mut App, kind: crossterm::event::MouseEventKind, at: Position) {
+        let (action, at) = mouse_event(kind, at);
+        assert!(app.handle_mouse(action, at, |_, _| panic!("unexpected review send")));
+    }
+
+    fn click(app: &mut App, at: Position) {
+        event_at(
+            app,
+            crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            at,
+        );
+    }
+
+    fn hit_text(app: &mut App, text: &str) -> Position {
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                app.draw(frame);
+            })
+            .unwrap();
+        let chars: Vec<_> = text.chars().map(|ch| ch.to_string()).collect();
+        for (y, row) in terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(100)
+            .enumerate()
+        {
+            if let Some(x) = row.windows(chars.len()).position(|cells| {
+                cells
+                    .iter()
+                    .zip(&chars)
+                    .all(|(cell, ch)| cell.symbol() == ch)
+            }) {
+                return Position::new(x as u16, y as u16);
+            }
+        }
+        panic!("missing {text:?} in {}", screen(app));
+    }
+
+    #[test]
+    fn mouse_switches_tabs_activates_leader_rows_scrolls_help_and_sends_reviews() {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("demo.rs"), "text").unwrap();
+        let mut app = refs_app("", root.path());
+        let at = hit_text(&mut app, "2 Git");
+        click(&mut app, at);
+        assert_eq!(app.tab, Tab::Git);
+        let at = hit_text(&mut app, "3 Files");
+        click(&mut app, at);
+        assert_eq!(app.tab, Tab::Files);
+
+        let at = hit_text(&mut app, "Space");
+        click(&mut app, at);
+        let at = hit_text(&mut app, "All shortcuts");
+        click(&mut app, at);
+        assert!(app.help.is_some() && !app.leader_open);
+        assert!(screen(&mut app).contains("1 / 2 / 3"));
+        let area = app.help.as_ref().unwrap().area;
+        event_at(
+            &mut app,
+            MouseEventKind::ScrollDown,
+            Position::new(area.x + 1, area.y + 1),
+        );
+        assert!(!screen(&mut app).contains("1 / 2 / 3"));
+        click(&mut app, Position::ORIGIN);
+        assert!(app.help.is_none());
+
+        let at = hit_text(&mut app, "Space");
+        click(&mut app, at);
+        screen(&mut app);
+        click(&mut app, Position::ORIGIN);
+        assert!(!app.leader_open);
+        press(&mut app, KeyCode::Char('a'));
+        let at = hit_text(&mut app, "Review 1");
+        let (action, at) = mouse_event(MouseEventKind::Down(MouseButton::Left), at);
+        assert!(!app.handle_mouse(action, at, |_, text| {
+            assert_eq!(text, "[demo.rs]");
+            Ok(())
+        }));
+
+        press(&mut app, KeyCode::Char('1'));
+        let at = hit_text(&mut app, "?");
+        click(&mut app, at);
+        assert!(app.help.is_some());
+    }
+
+    #[test]
+    fn mouse_refs_selects_snapshot_and_drawer_links_and_opens_from_a_tooltip() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("first.rs"), "first").unwrap();
+        fs::write(root.path().join("other.rs"), "second").unwrap();
+        let mut app = refs_app(
+            "first.rs:1\r\n\r\n   other.rs:1",
+            &root.path().canonicalize().unwrap(),
+        );
+        screen(&mut app);
+        click(&mut app, Position::new(90, 0));
+        assert_eq!(app.refs.cursor(), Position::new(90, 0));
+        screen(&mut app);
+        let at = Position::new(5, 2);
+        click(&mut app, at);
+        assert_eq!(app.tab, Tab::Refs);
+        assert_eq!(app.refs.cursor(), Position::new(3, 2));
+        screen(&mut app);
+        click(&mut app, at);
+        assert_eq!(app.tab, Tab::Files);
+        assert!(screen(&mut app).contains("other.rs:1"));
+
+        press(&mut app, KeyCode::Char('1'));
+        let at = hit_text(&mut app, "Enter open");
+        click(&mut app, at);
+        assert_eq!(app.tab, Tab::Files);
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('v'));
+        let found = screen(&mut app);
+        let row = found
+            .lines()
+            .enumerate()
+            .find(|(_, line)| {
+                line.contains("▎ first.rs:1")
+                    || line
+                        .get(60..)
+                        .is_some_and(|drawer| drawer.contains("first.rs:1"))
+            })
+            .unwrap_or_else(|| panic!("missing drawer row in {found}"))
+            .0;
+        let at = Position::new(90, row as u16);
+        click(&mut app, at);
+        assert_eq!(app.tab, Tab::Refs);
+        assert_eq!(app.refs.cursor(), Position::ORIGIN);
+        screen(&mut app);
+        click(&mut app, at);
+        assert_eq!(app.tab, Tab::Files);
+        assert!(screen(&mut app).contains("first.rs:1"));
+    }
+
+    #[test]
+    fn mouse_git_selects_changes_and_scrolls_the_current_diff_by_three_rows() {
+        use crossterm::event::MouseEventKind;
+        let root = tempfile::tempdir().unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(root.path())
+                .args(["init", "-q"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        fs::write(root.path().join("first.rs"), "first patch").unwrap();
+        let patch: String = (1..50).map(|i| format!("patch-line-{i:02}\n")).collect();
+        fs::write(root.path().join("second.rs"), patch).unwrap();
+        let mut app = refs_app("", root.path());
+        app.overlay.capture.context.git_root = Some(root.path().to_owned());
+        press(&mut app, KeyCode::Char('2'));
+        let at = hit_text(&mut app, "second.rs");
+        click(&mut app, at);
+        let at = hit_text(&mut app, "patch-line-01");
+        event_at(&mut app, MouseEventKind::ScrollDown, at);
+        let changed = screen(&mut app);
+        assert!(!changed.contains("patch-line-01") && changed.contains("patch-line-04"));
+        let at = hit_text(&mut app, "patch-line-04");
+        click(&mut app, at);
+        assert!(!screen(&mut app).contains("Changes"));
+        let at = hit_text(&mut app, "patch-line-04");
+        event_at(&mut app, MouseEventKind::ScrollUp, at);
+        assert!(screen(&mut app).contains("patch-line-01"));
+    }
+
+    #[test]
+    fn mouse_files_tree_scroll_preview_drag_and_saved_comment() {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("folder")).unwrap();
+        fs::write(root.path().join("folder/a.rs"), "child").unwrap();
+        let text: String = (1..=50).map(|i| format!("row-{i:02}\n")).collect();
+        fs::write(root.path().join("file.txt"), text).unwrap();
+        let mut app = refs_app("", root.path());
+        press(&mut app, KeyCode::Char('3'));
+        let at = hit_text(&mut app, "folder");
+        click(&mut app, at);
+        assert!(!screen(&mut app).contains("a.rs"));
+        let at = hit_text(&mut app, "folder");
+        click(&mut app, at);
+        assert!(screen(&mut app).contains("a.rs"));
+
+        let at = hit_text(&mut app, "file.txt");
+        click(&mut app, at);
+        assert!(screen(&mut app).contains("row-01"));
+        click(&mut app, at);
+        assert!(!screen(&mut app).contains("Files (2)"));
+
+        let at = hit_text(&mut app, "row-01");
+        event_at(&mut app, MouseEventKind::ScrollDown, at);
+        let scrolled = screen(&mut app);
+        assert!(!scrolled.contains("row-01") && scrolled.contains("row-04"));
+        let at = hit_text(&mut app, "row-06");
+        click(&mut app, at);
+        assert!(screen(&mut app).contains("Ln 6/50"));
+        let end = hit_text(&mut app, "row-08");
+        event_at(&mut app, MouseEventKind::Drag(MouseButton::Left), end);
+        assert!(screen(&mut app).contains("VISUAL"));
+        event_at(&mut app, MouseEventKind::Up(MouseButton::Left), end);
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 1);
+        save_comment(&mut app, "Review by mouse");
+        let at = hit_text(&mut app, "Review by mouse");
+        click(&mut app, at);
+        assert!(app.files.as_ref().unwrap().editing_comment());
+        assert!(screen(&mut app).contains("Comment · [file.txt:6-8]"));
+    }
+
+    #[test]
+    fn mouse_wheel_scrolls_files_and_refs_lists_without_changing_selection() {
+        use crossterm::event::MouseEventKind;
+        let root = tempfile::tempdir().unwrap();
+        for i in 0..26 {
+            fs::write(root.path().join(format!("file-{i:02}.rs")), "").unwrap();
+        }
+        // Several references per terminal row, so the drawer needs scrolling.
+        let source = (0..10)
+            .map(|i| {
+                format!(
+                    "file-{i:02}.rs:1 file-{:02}.rs:1 file-{:02}.rs:1",
+                    i + 10,
+                    i + 16
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let mut app = refs_app(&source, &root.path().canonicalize().unwrap());
+        press(&mut app, KeyCode::Char('v'));
+        screen(&mut app);
+        let cursor = app.refs.cursor();
+        event_at(&mut app, MouseEventKind::ScrollDown, Position::new(93, 5));
+        let drawer = screen(&mut app);
+        assert!(
+            drawer.lines().skip(1).take(7).any(|line| {
+                line.chars()
+                    .skip(60)
+                    .collect::<String>()
+                    .contains("file-03.rs")
+            }),
+            "{drawer}"
+        );
+        assert_eq!(app.refs.cursor(), cursor);
+
+        press(&mut app, KeyCode::Char('3'));
+        screen(&mut app);
+        event_at(&mut app, MouseEventKind::ScrollDown, Position::new(10, 2));
+        let tree = screen(&mut app);
+        assert!(tree.lines().nth(2).unwrap().contains("file-03.rs"));
+        assert!(tree.lines().last().unwrap().contains("file-00.rs"));
+    }
+
+    #[test]
+    fn mouse_drag_in_split_markdown_uses_source_lines() {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("demo.md"),
+            "# Title\n\n- First item\n- Second item\n",
+        )
+        .unwrap();
+        let mut app = refs_app("", root.path());
+        press(&mut app, KeyCode::Char('3'));
+        let first = hit_text(&mut app, "First item");
+        click(&mut app, first);
+        let end = hit_text(&mut app, "Second item");
+        event_at(&mut app, MouseEventKind::Drag(MouseButton::Left), end);
+        screen(&mut app);
+        event_at(&mut app, MouseEventKind::Up(MouseButton::Left), end);
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 1);
+        let at = hit_text(&mut app, "Review 1");
+        let (action, at) = mouse_event(MouseEventKind::Down(MouseButton::Left), at);
+        assert!(!app.handle_mouse(action, at, |_, text| {
+            assert_eq!(text, "[demo.md:3-4]");
+            Ok(())
+        }));
     }
 
     #[test]

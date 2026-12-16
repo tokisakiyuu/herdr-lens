@@ -14,7 +14,11 @@ pub(super) struct Card {
 }
 
 pub(super) enum CardContent {
-    Comment { label: String, lines: Vec<String> },
+    Comment {
+        selection: usize,
+        label: String,
+        lines: Vec<String>,
+    },
     Editor,
 }
 

@@ -12,7 +12,7 @@ use std::{
 use crossterm::event::KeyEvent;
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::Style,
     text::Line,
 };
@@ -24,7 +24,7 @@ use crate::{
 };
 
 use self::text::TextPreview;
-use super::{display_text, theme};
+use super::{display_text, mouse, theme};
 
 pub(super) use self::kitty::{KittyOutput, Picture};
 pub(super) use self::rows::wrap_comment;
@@ -88,6 +88,19 @@ impl Preview {
     pub fn handle_key(&mut self, key: KeyEvent) {
         if let Content::Text(text) = &mut self.content {
             text.handle_key(key);
+        }
+    }
+
+    pub fn mouse(
+        &mut self,
+        action: mouse::Action,
+        at: Position,
+        path: &Path,
+        base: Option<&Path>,
+    ) -> bool {
+        match &mut self.content {
+            Content::Text(text) => text.mouse(action, at, path, base),
+            Content::Image(_) => false,
         }
     }
 
@@ -188,9 +201,6 @@ impl Preview {
         } else {
             theme::section(frame, area, &self.title, theme::BASE)
         };
-        if inner.is_empty() {
-            return None;
-        }
         match &mut self.content {
             Content::Text(text) => {
                 text.draw(frame, inner);

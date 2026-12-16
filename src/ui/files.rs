@@ -8,7 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ignore::WalkBuilder;
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::Style,
     text::{Line, Span},
     widgets::{List, ListState, Paragraph},
@@ -18,6 +18,7 @@ use crate::{context::SessionContext, copy_target, refs::FileLocation};
 
 use super::{
     comment, display_text,
+    mouse::{self, ListHit},
     preview::{Picture, Preview, Selection},
     theme,
 };
@@ -186,6 +187,9 @@ pub(super) struct Files {
     reviews: BTreeMap<PathBuf, FileReview>,
     file_editor: Option<comment::Comment>,
     notice: Option<String>,
+    list_hit: ListHit,
+    preview_area: Rect,
+    file_comment_area: Rect,
 }
 
 impl Files {
@@ -208,6 +212,9 @@ impl Files {
             reviews: BTreeMap::new(),
             file_editor: None,
             notice: None,
+            list_hit: ListHit::default(),
+            preview_area: Rect::default(),
+            file_comment_area: Rect::default(),
         }
     }
 
@@ -324,6 +331,7 @@ impl Files {
     }
 
     fn select_filtered(&mut self, selected: Option<&Path>) {
+        self.list_hit.follow();
         self.visible = self.tree.visible(&self.expanded, &self.query);
         let index = selected.and_then(|selected| {
             selected.ancestors().find_map(|path| {
@@ -369,6 +377,7 @@ impl Files {
         } else if let Some(parent) = node.parent
             && let Some(index) = self.visible.iter().position(|&index| index == parent)
         {
+            self.list_hit.follow();
             self.list.select(Some(index));
             self.update_preview();
         }
@@ -430,6 +439,7 @@ impl Files {
     }
 
     fn step(&mut self, forward: bool) {
+        self.list_hit.follow();
         if let Some(position) = self.list.selected() {
             let next = if forward {
                 (position + 1).min(self.visible.len() - 1)
@@ -540,13 +550,7 @@ impl Files {
             {
                 (!started).then(|| "Choose a selection with [ / ].".into())
             } else {
-                let previous = self
-                    .reviews
-                    .get(path)
-                    .and_then(|review| review.comment.as_deref())
-                    .unwrap_or_default();
-                self.file_editor = Some(comment::Comment::new(path, base, None, previous));
-                self.fullscreen = true;
+                self.edit_file_comment(base);
                 None
             }
         } else if line_review.is_some_and(Preview::finish_selection) {
@@ -563,6 +567,60 @@ impl Files {
             })
         };
         true
+    }
+
+    fn edit_file_comment(&mut self, base: Option<&Path>) {
+        if let Some(path) = &self.preview_path {
+            let previous = self
+                .reviews
+                .get(path)
+                .and_then(|review| review.comment.as_deref())
+                .unwrap_or_default();
+            self.file_editor = Some(comment::Comment::new(path, base, None, previous));
+            self.fullscreen = true;
+        }
+    }
+
+    pub fn mouse(&mut self, action: mouse::Action, at: Position, base: Option<&Path>) {
+        if self.editing_comment() {
+            return;
+        }
+        if !self.editing_search()
+            && let Some(path) = &self.preview_path
+            && let Some(preview) = &mut self.preview
+            && (self.preview_area.contains(at)
+                || matches!(action, mouse::Action::Drag | mouse::Action::Release))
+            && preview.mouse(action, at, path, base)
+        {
+            self.notice = None;
+            return;
+        }
+        if action == mouse::Action::Click
+            && self.file_comment_area.contains(at)
+            && !self.editing_search()
+        {
+            self.notice = None;
+            self.edit_file_comment(base);
+            return;
+        }
+        let Some(row) = self.list_hit.row(at) else {
+            return;
+        };
+        match action {
+            mouse::Action::Click if row < self.visible.len() => {
+                self.notice = None;
+                let selected = self.list.selected() == Some(row);
+                self.list.select(Some(row));
+                self.update_preview();
+                if self.selected_node().is_some_and(|node| node.directory) {
+                    self.toggle_directory(false);
+                } else if selected && !self.editing_search() {
+                    self.fullscreen = true;
+                }
+            }
+            mouse::Action::Scroll(delta) => self.list_hit.scroll(delta, self.visible.len()),
+            _ => {}
+        }
     }
 
     pub fn leave(&mut self) {
@@ -767,6 +825,9 @@ impl Files {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) -> Option<Rect> {
+        self.list_hit.area = Rect::default();
+        self.preview_area = Rect::default();
+        self.file_comment_area = Rect::default();
         if self.fullscreen {
             return self.draw_preview(frame, area, true);
         }
@@ -812,11 +873,7 @@ impl Files {
             let capacity = usize::from(items.height);
             if capacity > 0 {
                 let selected = self.list.selected().unwrap_or_default();
-                let offset = self
-                    .list
-                    .offset()
-                    .min(selected)
-                    .max((selected + 1).saturating_sub(capacity));
+                let offset = self.list_hit.offset(items, self.visible.len(), &self.list);
                 *self.list.offset_mut() = offset;
                 let files = self
                     .visible
@@ -855,7 +912,8 @@ impl Files {
                         ])
                     })
                     .collect::<Vec<_>>();
-                let mut state = ListState::default().with_selected(Some(selected - offset));
+                let local = selected.checked_sub(offset).filter(|&row| row < capacity);
+                let mut state = ListState::default().with_selected(local);
                 frame.render_stateful_widget(
                     List::new(files)
                         .highlight_symbol("▎ ")
@@ -882,12 +940,18 @@ impl Files {
                 .and_then(|review| review.comment.as_deref())
         {
             let label = comment::reference_label(path, self.root.as_deref(), None);
-            area = comment::draw_file_comment(frame, area, &label, text);
+            let body = comment::draw_file_comment(frame, area, &label, text);
+            self.file_comment_area = Rect {
+                height: body.y - area.y,
+                ..area
+            };
+            area = body;
         }
         if area.is_empty() {
             return None;
         }
         if let Some(preview) = &mut self.preview {
+            self.preview_area = area;
             return preview.draw(frame, area, focused);
         }
         if !focused
