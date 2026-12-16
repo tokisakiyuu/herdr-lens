@@ -173,6 +173,9 @@ impl App {
         } else {
             key
         };
+        if key.code == KeyCode::Char('q') && key.modifiers.is_empty() {
+            return key.kind != KeyEventKind::Press;
+        }
         let send_review = key.kind == KeyEventKind::Press
             && !key
                 .modifiers
@@ -201,7 +204,7 @@ impl App {
         }
         if let Some(help) = &mut self.help {
             match key.code {
-                KeyCode::Char('?' | 'q') | KeyCode::Esc if key.kind == KeyEventKind::Press => {
+                KeyCode::Char('?') | KeyCode::Esc if key.kind == KeyEventKind::Press => {
                     self.help = None;
                 }
                 _ => help.scroll(key.code),
@@ -245,7 +248,7 @@ impl App {
             }
         }
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => return false,
+            KeyCode::Esc => return false,
             KeyCode::Char('r') if key.kind == KeyEventKind::Press => self.refresh(),
             _ if self.tab == Tab::Refs => {
                 match self
@@ -404,7 +407,7 @@ impl App {
             spans.push(review_badge(count));
         }
         spans.push(Span::styled(
-            " Space ? ",
+            " Space ?  q quit ",
             Style::new().fg(theme::BLUE).bold(),
         ));
         let line = Line::from(spans);
@@ -481,11 +484,21 @@ impl App {
             format!(" Review {count} "),
             Style::new().fg(theme::AMBER).bold(),
         );
-        let right = if count > 0 && space.width() + review.width() <= usize::from(footer.width) {
-            Line::from(vec![review, space])
-        } else {
-            Line::from(space)
-        };
+        let mut right = vec![space];
+        let width = usize::from(footer.width);
+        if count > 0 && right[0].width() + review.width() <= width {
+            right.insert(0, review);
+        }
+        let editing = self.tab == Tab::Files
+            && self
+                .files
+                .as_ref()
+                .is_some_and(|files| files.editing_comment() || files.editing_search());
+        let quit = Span::styled(" q quit ", Style::new().fg(theme::MUTED));
+        if !editing && right.iter().map(Span::width).sum::<usize>() + quit.width() <= width {
+            right.insert(0, quit);
+        }
+        let right = Line::from(right);
         let right_width = right.width().min(usize::from(footer.width)) as u16;
         let split = footer.width - right_width;
         frame.render_widget(
@@ -653,7 +666,7 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.tab, Tab::Files);
         assert!(screen(&mut app).contains("external.rs:2"));
-        press(&mut app, KeyCode::Char('q'));
+        press(&mut app, KeyCode::Char('z'));
         assert!(screen(&mut app).contains("local preview"));
         press(&mut app, KeyCode::Char('1'));
         press(&mut app, KeyCode::Tab);
@@ -968,13 +981,13 @@ mod tests {
             KeyCode::Char('G'),
             KeyCode::Char('v'),
             KeyCode::Char('v'),
-            KeyCode::Char('q'),
+            KeyCode::Char('z'),
             KeyCode::Char('a'),
         ] {
             press(&mut app, code);
         }
         save_comment(&mut app, "whole file");
-        for code in [KeyCode::Char('q'), KeyCode::Up, KeyCode::Char('a')] {
+        for code in [KeyCode::Char('z'), KeyCode::Up, KeyCode::Char('a')] {
             press(&mut app, code);
         }
         let tree = screen(&mut app);
@@ -1266,6 +1279,63 @@ mod tests {
         assert!(screen(&mut app).contains("/co · 1/1"));
         press(&mut app, KeyCode::Esc);
         assert!(screen(&mut app).contains("/c · 1/1"));
+    }
+
+    #[test]
+    fn q_exits_main_views_expanded_previews_and_help() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("code.rs"), "fn main() {}").unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(root.path())
+                .args(["init", "-q"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let mut app = refs_app("", root.path());
+        app.overlay.capture.context.git_root = Some(root.path().to_owned());
+        let quit = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE);
+        assert!(!app.handle_key(quit));
+
+        press(&mut app, KeyCode::Char('2'));
+        assert!(!app.handle_key(quit));
+        press(&mut app, KeyCode::Char('z'));
+        assert!(!screen(&mut app).contains("Changes"));
+        assert!(!app.handle_key(quit));
+        press(&mut app, KeyCode::Esc);
+        assert!(screen(&mut app).contains("Changes"));
+
+        press(&mut app, KeyCode::Char('3'));
+        assert!(!app.handle_key(quit));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.files.as_ref().unwrap().expanded_preview_is_text(),
+            Some(true)
+        );
+        assert!(!app.handle_key(quit));
+        press(&mut app, KeyCode::Esc);
+        assert!(screen(&mut app).contains("Files (1)"));
+        press(&mut app, KeyCode::Char('?'));
+        assert!(!app.handle_key(quit));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.help.is_none());
+    }
+
+    #[test]
+    fn q_is_text_in_both_files_editors() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("query.rs"), "code").unwrap();
+        let mut app = refs_app("", root.path());
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Char('q'));
+        assert!(screen(&mut app).contains("/q · 1/1"));
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.files.as_ref().unwrap().editing_search());
+        save_comment(&mut app, "q is text");
+        assert!(screen(&mut app).contains("q is text"));
     }
 
     #[test]

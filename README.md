@@ -3,8 +3,9 @@
 Rimuru Harness opens a Herdr overlay for the focused pane. The header shows
 the detected agent, its status, and the Git branch
 when available. Press `1`, `2`, or `3` to switch between Refs, Git, and Files.
-Press `?` to open keyboard help and `?`, `Esc`, or `q` to close it. While
-editing a Files search, `?` is part of the query.
+Press `?` to toggle keyboard help. `q` quits Rimuru from any view.
+`Esc` closes help, cancels the current mode, goes back, or quits at the top
+level. In Files search and comment editors, `q` is ordinary text.
 
 Press `Space` to open the context menu in the lower-right corner. Press
 `Space` again, `Esc`, or an unassigned key to dismiss it. In search and
@@ -38,7 +39,7 @@ File targets copy as resolved paths with an optional `:row:col` suffix.
 | `y` | Copy the selected target via OSC 52 |
 | `Enter` | Open an HTTP(S) URL when enabled, or jump to a local file preview in Files |
 | `r` | Recapture the original pane and its session metadata |
-| `q` / `Esc` | Close the preview or overlay |
+| `Esc` | Close the overlay |
 
 Refs disables opening HTTP(S) URLs when any of `SSH_CONNECTION`,
 `SSH_CLIENT`, or `SSH_TTY` is nonempty in the overlay environment. On Linux,
@@ -63,7 +64,7 @@ inline on terminals with Kitty graphics support.
 | `o` | Open the working-tree file in Files at the visible hunk's new-side line |
 | `y` | Copy the selected file's absolute path via OSC 52 |
 | `r` | Refresh the Git status, diff, and source pane context |
-| `q` / `Esc` | Return from the expanded diff to the list, or exit |
+| `Esc` | Return from the expanded diff to the list, or quit from the list |
 
 ## Files and previews
 
@@ -79,7 +80,7 @@ expanded.
 | `l` / `→` | Expand a folder or move to its first visible child |
 | `h` / `←` | Collapse an expanded folder or move to its parent |
 | `/` | Filter paths and expand matching branches. `Enter` confirms, and `Esc` cancels or clears the filter |
-| `Enter` / `z` | Expand the selected file preview. `q` returns to the tree |
+| `Enter` / `z` | Toggle the selected file’s expanded preview |
 | `a` / `c` | Toggle the whole-file reference or open a whole-file comment above its preview |
 | `.` / `r` / `y` | Toggle hidden and ignored files, refresh the tree, or copy the selected absolute path |
 
@@ -101,7 +102,7 @@ the target range and moves the cursor to its first line.
 | `[` / `]` | Jump to the previous or next selection |
 | `a` | Toggle the whole-file reference if nothing is selected. Line selections are already queued |
 | `c` | Comment below the current or only selection. An active visual range locks first. With no selection, comment above the preview |
-| `q` | Return to the tree and keep the queued review |
+| `z` / `Space e` | Return to the tree and keep the queued review |
 | `Esc` | Cancel the comment editor or visual range first, then clear selections, then return to the tree |
 
 Line selections and comments are queued locally in the current Rimuru

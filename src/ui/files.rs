@@ -641,7 +641,7 @@ impl Files {
                         self.leave();
                     }
                 }
-                KeyCode::Char('q' | 'z') | KeyCode::Enter => self.leave(),
+                KeyCode::Char('z') | KeyCode::Enter => self.leave(),
                 _ => {
                     if let Some(preview) = &mut self.preview {
                         preview.handle_key(key);
@@ -674,7 +674,7 @@ impl Files {
                 self.query.clear();
                 self.apply_filter();
             }
-            KeyCode::Char('q') | KeyCode::Esc => return false,
+            KeyCode::Esc => return false,
             _ => {}
         }
         true

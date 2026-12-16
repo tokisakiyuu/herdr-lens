@@ -158,8 +158,8 @@ impl GitView {
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
         self.notice = None;
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') if self.fullscreen => self.fullscreen = false,
-            KeyCode::Esc | KeyCode::Char('q') => return false,
+            KeyCode::Esc if self.fullscreen => self.fullscreen = false,
+            KeyCode::Esc => return false,
             KeyCode::Char('r') if key.kind == KeyEventKind::Press => return false,
             KeyCode::Enter | KeyCode::Char('z')
                 if key.kind == KeyEventKind::Press && self.detail.is_some() =>

@@ -18,7 +18,8 @@ const GROUPS: &[(&str, &[&str])] = &[
             "Space g / r     Git / Refs",
             "Space R/q/?     Refresh / quit / help",
             "?               Toggle help",
-            "q / Esc         Close or go back",
+            "q               Quit Rimuru",
+            "Esc             Cancel, go back, or quit",
             "r               Refresh active view",
             "S/Ctrl+s/Space s  Insert all reviews and close",
             "Preview         hjkl / arrows to scroll",
@@ -58,7 +59,8 @@ const GROUPS: &[(&str, &[&str])] = &[
             "Preview [ / ]   Previous / next selection",
             "a / c           Toggle file reference / comment",
             "With selection  Ranges are queued / comment inline",
-            "Preview q / Esc Tree / cancel visual or clear",
+            "Preview Esc     Cancel visual, clear, or show tree",
+            "Preview z       Toggle expanded preview",
             "Comment Enter   Save locally and show inline",
             "Comment Esc    Cancel and keep selection",
         ],
@@ -100,7 +102,7 @@ impl Help {
             Line::from(vec![
                 Span::styled("Keyboard shortcuts", Style::new().fg(theme::CYAN).bold()),
                 Span::styled(
-                    "  ·  ↑↓ scroll  ·  ?/Esc/q close",
+                    "  ·  ↑↓ scroll  ·  ?/Esc close  ·  q quit",
                     Style::new().fg(theme::TEXT),
                 ),
             ]),
