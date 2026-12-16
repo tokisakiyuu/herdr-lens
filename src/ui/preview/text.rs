@@ -4,7 +4,7 @@ use std::{
     sync::LazyLock,
 };
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -92,12 +92,22 @@ struct SyntaxCache {
     lines: Vec<Vec<SyntaxSpan>>,
 }
 
+#[derive(Default)]
+enum Selection {
+    #[default]
+    None,
+    Visual(usize),
+    Fixed(RangeInclusive<usize>),
+}
+
 pub(super) struct TextPreview {
     text: String,
     starts: Vec<usize>,
     syntax: Option<SyntaxCache>,
     location: FileLocation,
     target_rows: Option<RangeInclusive<usize>>,
+    cursor: usize,
+    selection: Selection,
     vertical: usize,
     horizontal: u16,
     page: usize,
@@ -131,12 +141,15 @@ impl TextPreview {
             let end_row = location.end_row.unwrap_or(row).max(row);
             row.saturating_sub(1).min(last)..=end_row.saturating_sub(1).min(last)
         });
+        let cursor = target_rows.as_ref().map_or(0, |rows| *rows.start());
         Self {
             text,
             starts,
             syntax,
             location,
             target_rows,
+            cursor,
+            selection: Selection::None,
             vertical: 0,
             horizontal: 0,
             page: 1,
@@ -163,33 +176,81 @@ impl TextPreview {
         raw_line(&self.text, &self.starts, index)
     }
 
+    fn selection(&self) -> Option<(usize, usize)> {
+        match &self.selection {
+            Selection::None => None,
+            Selection::Visual(anchor) => Some((self.cursor.min(*anchor), self.cursor.max(*anchor))),
+            Selection::Fixed(rows) => Some((*rows.start(), *rows.end())),
+        }
+    }
+
+    pub(super) fn selected_range(&self) -> Option<(usize, usize)> {
+        self.selection().map(|(first, last)| (first + 1, last + 1))
+    }
+
+    pub(super) fn clear_selection(&mut self) -> bool {
+        !matches!(std::mem::take(&mut self.selection), Selection::None)
+    }
+
+    fn keep_cursor_visible(&mut self) {
+        self.vertical = self
+            .vertical
+            .min(self.cursor)
+            .max((self.cursor + 1).saturating_sub(self.page))
+            .min(self.starts.len().saturating_sub(self.page));
+    }
+
     pub(super) fn handle_key(&mut self, key: KeyEvent) {
         let half_page = (self.page / 2).max(1);
-        let last_page = self.starts.len().saturating_sub(self.page);
+        let last = self.starts.len() - 1;
         match (key.code, key.modifiers.contains(KeyModifiers::CONTROL)) {
             (KeyCode::Char('d'), true) => {
-                self.vertical = (self.vertical + half_page).min(last_page)
+                self.cursor = (self.cursor + half_page).min(last);
+                self.vertical += half_page;
             }
-            (KeyCode::Char('u'), true) => self.vertical = self.vertical.saturating_sub(half_page),
+            (KeyCode::Char('u'), true) => {
+                self.cursor = self.cursor.saturating_sub(half_page);
+                self.vertical = self.vertical.saturating_sub(half_page);
+            }
             (KeyCode::Up | KeyCode::Char('k'), false) => {
-                self.vertical = self.vertical.saturating_sub(1)
+                self.cursor = self.cursor.saturating_sub(1);
             }
             (KeyCode::Down | KeyCode::Char('j'), false) => {
-                self.vertical = (self.vertical + 1).min(last_page)
+                self.cursor = (self.cursor + 1).min(last);
             }
             (KeyCode::Left | KeyCode::Char('h'), false) => {
-                self.horizontal = self.horizontal.saturating_sub(1)
+                self.horizontal = self.horizontal.saturating_sub(1);
             }
             (KeyCode::Right | KeyCode::Char('l'), false) => {
-                self.horizontal = self.horizontal.saturating_add(1)
+                self.horizontal = self.horizontal.saturating_add(1);
             }
             (KeyCode::Home | KeyCode::Char('g'), false) => {
-                self.vertical = 0;
+                self.cursor = 0;
                 self.horizontal = 0;
             }
-            (KeyCode::End | KeyCode::Char('G'), false) => self.vertical = last_page,
+            (KeyCode::End | KeyCode::Char('G'), false) => self.cursor = last,
+            (KeyCode::Char(' '), false) if key.kind == KeyEventKind::Press => {
+                self.selection = if self
+                    .selection()
+                    .is_some_and(|(first, last)| (first..=last).contains(&self.cursor))
+                {
+                    Selection::None
+                } else {
+                    Selection::Fixed(self.cursor..=self.cursor)
+                };
+            }
+            (KeyCode::Char('v' | 'V'), false) if key.kind == KeyEventKind::Press => {
+                self.selection = match self.selection {
+                    Selection::Visual(anchor) if anchor != self.cursor => {
+                        Selection::Fixed(anchor.min(self.cursor)..=anchor.max(self.cursor))
+                    }
+                    Selection::Visual(_) => Selection::None,
+                    _ => Selection::Visual(self.cursor),
+                };
+            }
             _ => {}
         }
+        self.keep_cursor_visible();
     }
 
     fn cache_through(&mut self, end: usize) {
@@ -245,7 +306,7 @@ impl TextPreview {
                 } else {
                     self.page / 2
                 };
-                self.vertical = row.saturating_sub(context);
+                self.vertical = self.cursor.saturating_sub(context);
                 if let Some(col) = self.location.col {
                     let width: usize = self
                         .raw_line(row)
@@ -260,32 +321,43 @@ impl TextPreview {
                 }
             }
         }
-        self.vertical = self
-            .vertical
-            .min(self.starts.len().saturating_sub(self.page));
+        self.keep_cursor_visible();
         let end = (self.vertical + self.page).min(self.starts.len());
         self.cache_through(end);
 
         let mut labels = Vec::with_capacity(end - self.vertical);
         let mut lines = Vec::with_capacity(end - self.vertical);
+        let selection = self.selection();
         for index in self.vertical..end {
-            let selected = self
+            let manual = selection.is_some_and(|(first, last)| (first..=last).contains(&index));
+            let linked = self
                 .target_rows
                 .as_ref()
                 .is_some_and(|rows| rows.contains(&index));
-            let row_style = if selected {
-                let y = area.y + (index - self.vertical) as u16;
-                frame
-                    .buffer_mut()
-                    .set_style(Rect::new(area.x, y, area.width, 1), theme::SELECTION);
+            let row_style = if manual || linked {
                 theme::SELECTION
+            } else if index == self.cursor {
+                Style::new().bg(theme::BAR)
             } else {
                 Style::new()
             };
-            let label = format!("{:>digits$}  ", index + 1);
+            let y = area.y + (index - self.vertical) as u16;
+            frame
+                .buffer_mut()
+                .set_style(Rect::new(area.x, y, area.width, 1), row_style);
+            let marker = if manual { "┃" } else { " " };
+            let label_style = if manual {
+                row_style.fg(theme::AMBER).bold()
+            } else if index == self.cursor {
+                row_style.fg(theme::CYAN).bold()
+            } else if linked {
+                row_style.fg(theme::AMBER)
+            } else {
+                row_style.fg(theme::MUTED)
+            };
             labels.push(Line::styled(
-                label,
-                row_style.fg(if selected { theme::AMBER } else { theme::MUTED }),
+                format!("{:>digits$} {marker}", index + 1),
+                label_style,
             ));
             let text = self.raw_line(index).trim_end_matches(['\n', '\r']);
             let styles = self
@@ -530,6 +602,82 @@ mod tests {
     }
 
     #[test]
+    fn moves_cursor_follows_the_viewport_and_keeps_horizontal_scroll_independent() {
+        let mut preview = TextPreview::new(
+            Path::new("main.rs"),
+            &"fn line() {}\n".repeat(30),
+            FileLocation {
+                row: Some(12),
+                ..FileLocation::default()
+            },
+        );
+        let mut terminal = Terminal::new(TestBackend::new(50, 6)).unwrap();
+        terminal
+            .draw(|frame| preview.draw(frame, frame.area()))
+            .unwrap();
+        let input = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert_eq!((preview.cursor, preview.vertical), (11, 8));
+        let gutter = &terminal.backend().buffer()[(0, 3)];
+        assert!(gutter.modifier.contains(Modifier::BOLD));
+        assert_eq!(gutter.fg, theme::CYAN);
+        preview.handle_key(input(KeyCode::Char('j')));
+        preview.handle_key(input(KeyCode::Up));
+        assert_eq!(preview.cursor, 11);
+        preview.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert_eq!((preview.cursor, preview.vertical), (14, 11));
+        preview.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!((preview.cursor, preview.vertical), (11, 8));
+        preview.handle_key(input(KeyCode::Char('G')));
+        assert_eq!((preview.cursor, preview.vertical), (29, 24));
+        preview.handle_key(input(KeyCode::Char('l')));
+        assert_eq!((preview.cursor, preview.horizontal), (29, 1));
+        preview.handle_key(input(KeyCode::Char('g')));
+        assert_eq!(
+            (preview.cursor, preview.vertical, preview.horizontal),
+            (0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn toggles_single_rows_and_expands_shrinks_and_locks_visual_ranges() {
+        let mut preview = TextPreview::new(
+            Path::new("file.txt"),
+            "one\ntwo\nthree\nfour\nfive",
+            FileLocation::default(),
+        );
+        let input = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let mut terminal = Terminal::new(TestBackend::new(30, 5)).unwrap();
+        preview.handle_key(input(KeyCode::Down));
+        preview.handle_key(input(KeyCode::Char(' ')));
+        assert_eq!(preview.selected_range(), Some((2, 2)));
+        terminal
+            .draw(|frame| preview.draw(frame, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(2, 1)].symbol(), "┃");
+        assert_eq!(buffer[(0, 1)].fg, theme::AMBER);
+        assert_eq!(buffer[(29, 1)].bg, theme::SELECTED);
+        preview.handle_key(input(KeyCode::Char(' ')));
+        assert_eq!(preview.selected_range(), None);
+
+        preview.handle_key(input(KeyCode::Char('v')));
+        preview.handle_key(input(KeyCode::Char('G')));
+        assert_eq!(preview.selected_range(), Some((2, 5)));
+        preview.handle_key(input(KeyCode::Char('k')));
+        assert_eq!(preview.selected_range(), Some((2, 4)));
+        preview.handle_key(input(KeyCode::Char('g')));
+        assert_eq!(preview.selected_range(), Some((1, 2)));
+        preview.handle_key(input(KeyCode::Char('V')));
+        preview.handle_key(input(KeyCode::Char('G')));
+        assert_eq!(preview.selected_range(), Some((1, 2)));
+        assert!(preview.clear_selection());
+        assert!(!preview.clear_selection());
+        preview.handle_key(input(KeyCode::Char('v')));
+        preview.handle_key(input(KeyCode::Char('v')));
+        assert_eq!(preview.selected_range(), None);
+    }
+
+    #[test]
     fn renders_truecolor_and_preserves_a_target_column() {
         let mut preview = TextPreview::new(
             Path::new("main.rs"),
@@ -578,7 +726,10 @@ mod tests {
         assert_eq!(buffer[(1, 0)].symbol(), "4");
         for row in 0..10 {
             if (3..=6).contains(&row) {
-                assert_eq!(buffer[(0, row)].fg, theme::AMBER);
+                assert_eq!(
+                    buffer[(0, row)].fg,
+                    if row == 3 { theme::CYAN } else { theme::AMBER }
+                );
                 for col in 0..60 {
                     assert_eq!(buffer[(col, row)].bg, theme::SELECTED, "cell {col},{row}");
                 }

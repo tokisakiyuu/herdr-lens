@@ -89,6 +89,24 @@ impl Preview {
         }
     }
 
+    pub fn is_text(&self) -> bool {
+        matches!(self.content, Content::Text(_))
+    }
+
+    pub fn selected_range(&self) -> Option<(usize, usize)> {
+        match &self.content {
+            Content::Text(text) => text.selected_range(),
+            Content::Image(_) => None,
+        }
+    }
+
+    pub fn clear_selection(&mut self) -> bool {
+        match &mut self.content {
+            Content::Text(text) => text.clear_selection(),
+            Content::Image(_) => false,
+        }
+    }
+
     pub fn picture(&self) -> Option<&Picture> {
         match &self.content {
             Content::Image(picture) => Some(picture),

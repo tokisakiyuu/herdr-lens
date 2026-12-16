@@ -409,6 +409,20 @@ impl Files {
         self.search_before_edit.is_some()
     }
 
+    pub fn comment_target(&self) -> Option<(&Path, (usize, usize))> {
+        if !self.fullscreen {
+            return None;
+        }
+        Some((
+            self.preview_path.as_deref()?,
+            self.preview.as_ref()?.selected_range()?,
+        ))
+    }
+
+    pub fn clear_selection(&mut self) -> bool {
+        self.preview.as_mut().is_some_and(Preview::clear_selection)
+    }
+
     pub fn leave(&mut self) {
         if self.fullscreen {
             self.fullscreen = false;
@@ -463,7 +477,18 @@ impl Files {
 
         if self.fullscreen {
             match key.code {
-                KeyCode::Esc | KeyCode::Char('q' | 'z') | KeyCode::Enter => self.leave(),
+                KeyCode::Esc if key.kind == KeyEventKind::Press => {
+                    if !self.clear_selection() {
+                        self.leave();
+                    }
+                }
+                KeyCode::Char('q' | 'z') | KeyCode::Enter => self.leave(),
+                KeyCode::Char('c')
+                    if key.kind == KeyEventKind::Press
+                        && self.preview.as_ref().is_some_and(Preview::is_text) =>
+                {
+                    self.notice = Some("Select lines with Space or v before commenting.".into());
+                }
                 _ => {
                     if let Some(preview) = &mut self.preview {
                         preview.handle_key(key);
@@ -509,7 +534,9 @@ impl Files {
     }
 
     pub fn hint(&self) -> String {
-        if self.fullscreen {
+        if self.fullscreen && self.preview.as_ref().is_some_and(Preview::is_text) {
+            "Space/v select · c comment · Esc clear/back · j/k move · h/l scroll · Ctrl+d/u page · g/G ends · y copy".into()
+        } else if self.fullscreen {
             format!("{SCROLL_KEYS} · y copy path · q/Esc back")
         } else if self.editing_search() {
             "Enter confirm · Esc cancel · ↑↓ select".into()

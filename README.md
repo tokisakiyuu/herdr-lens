@@ -63,7 +63,7 @@ expanded.
 | `l` / `→` | Expand a folder or move to its first visible child |
 | `h` / `←` | Collapse an expanded folder or move to its parent |
 | `/` | Filter paths and expand matching branches. `Enter` confirms, and `Esc` cancels or clears the filter |
-| `Enter` / `z` | Expand the selected file preview. `q` / `Esc` returns to the tree |
+| `Enter` / `z` | Expand the selected file preview. `q` returns to the tree |
 | `.` / `r` / `y` | Toggle hidden and ignored files, refresh the tree, or copy the selected absolute path |
 
 Refs and Git jumps expand the target's parent folders and select the file.
@@ -72,6 +72,17 @@ previews use the Dracula theme and the extended two-face syntax set, including
 TOML, TypeScript, TSX, JSX, Rust, and Dockerfiles. In an expanded preview, use
 `j`/`k` to scroll, `Ctrl+d`/`Ctrl+u` for half
 pages, `g`/`G` to jump to the ends, and `h`/`l` to scroll horizontally.
+
+In an expanded text preview, `j`/`k` and the arrow keys move the line cursor.
+Press `Space` to toggle the current line, or `v`/`V` to anchor a range.
+Move the cursor to adjust the range, then press `v` again to lock it.
+`Esc` clears selected lines before returning to the tree.
+
+Press `c` with lines selected to write a comment. `Enter` inserts text such
+as `@src/main.rs:37-40 Review this branch` into the original pane's agent
+input and leaves it ready for you to send. `Esc` closes the comment editor
+and keeps the selected lines.
+
 Text previews support UTF-8 files up to 4 MiB. Image previews support PNG,
 JPEG, GIF, WebP, BMP, and ICO up to 32 MiB and 16 megapixels. Animated images
 show the first frame. Image display requires a Kitty graphics-compatible

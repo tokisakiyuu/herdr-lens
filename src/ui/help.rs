@@ -47,6 +47,12 @@ const GROUPS: &[(&str, &[&str])] = &[
             "/               Search (Enter confirm, Esc cancel)",
             ".               Toggle hidden and ignored files",
             "Enter / z / y   Expand preview / copy path",
+            "Preview Space   Toggle current line selection",
+            "Preview v / V   Start or lock a line range",
+            "Preview c       Comment on selected lines",
+            "Preview Esc     Clear selection or go back",
+            "Comment Enter  Insert in agent input",
+            "Comment Esc    Cancel and keep selection",
         ],
     ),
 ];
