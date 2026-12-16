@@ -9,8 +9,8 @@ use ratatui::{
     Frame,
     layout::{Position, Rect},
     style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::{List, ListItem, ListState},
+    text::Line,
+    widgets::{Block, BorderType, List, ListItem, ListState, Padding, Paragraph},
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -344,30 +344,44 @@ impl References {
         let Some(reference) = self.current() else {
             return;
         };
-        if area.width < 5 || area.height < 3 {
+        if area.width < 8 || area.height < 3 {
             return;
         }
-        let first = area.y + u16::from(hud_y == area.y);
-        let last = area.bottom() - u16::from(hud_y != area.y);
-        let anchor = (area.y + reference.y.min(area.height - 1)).clamp(first, last - 1);
+        let anchor = area.y + reference.y.min(area.height - 1);
+        let first = if (area.y..anchor).contains(&hud_y) {
+            hud_y + 1
+        } else {
+            area.y
+        };
+        let last = if (anchor + 1..area.bottom()).contains(&hud_y) {
+            hud_y
+        } else {
+            area.bottom()
+        };
         let room_above = anchor - first;
         let room_below = last - anchor - 1;
         let room = room_above.max(room_below);
-        if room == 0 {
+        if room < 3 {
             return;
         }
         let target = display_text(&reference.target.to_string());
         let hint = "Enter open · y copy";
-        let width = (target.width().max(hint.width()) + 3)
+        let width = (target.width().max(hint.width()) + 4)
             .min(usize::from(area.width))
             .min(76);
-        let mut lines = wrap_target(
+        let show_hint = room > 3;
+        let mut lines: Vec<_> = wrap_target(
             &target,
-            width - 3,
-            usize::from(room.saturating_sub(1).max(1)),
-        );
-        let show_hint = room > 1;
-        let height = lines.len() as u16 + u16::from(show_hint);
+            width - 4,
+            usize::from(room - 2 - u16::from(show_hint)),
+        )
+        .into_iter()
+        .map(|text| Line::styled(text, Style::new().fg(theme::TEXT)))
+        .collect();
+        if show_hint {
+            lines.push(Line::styled(hint, Style::new().fg(theme::BLUE)));
+        }
+        let height = lines.len() as u16 + 2;
         let x =
             (area.x + reference.columns.start.min(area.width - 1)).min(area.right() - width as u16);
         let y = if room_below >= height {
@@ -377,24 +391,11 @@ impl References {
         };
         let bubble = Rect::new(x, y, width as u16, height);
         theme::paint(frame, bubble, theme::PANEL);
-        if show_hint {
-            lines.push(hint.to_owned());
-        }
-        let accent = Style::new().fg(reference_color(reference.target.kind()));
-        for (i, text) in lines.into_iter().enumerate() {
-            let color = if show_hint && i + 1 == usize::from(height) {
-                theme::BLUE
-            } else {
-                theme::TEXT
-            };
-            frame.render_widget(
-                Line::from(vec![
-                    Span::styled("▎", accent),
-                    Span::styled(format!(" {text}"), Style::new().fg(color)),
-                ]),
-                Rect::new(x, y + i as u16, bubble.width, 1),
-            );
-        }
+        let border = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().fg(reference_color(reference.target.kind())))
+            .padding(Padding::horizontal(1));
+        frame.render_widget(Paragraph::new(lines).block(border), bubble);
     }
 
     fn draw_list(&mut self, frame: &mut Frame, area: Rect, base: Option<&Path>) {
@@ -495,10 +496,90 @@ fn open_url(url: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use crossterm::event::KeyModifiers;
+    use ratatui::{Terminal, backend::TestBackend};
 
     use crate::{context::SessionContext, snapshot::parse_frame};
 
     use super::*;
+
+    #[test]
+    fn tooltip_has_type_colored_rounded_edges_and_padded_text() {
+        let capture = PaneCapture {
+            context: SessionContext::default(),
+            snapshot: parse_frame(40, 10, "[2;3H]8;;https://test.examplelink]8;;").unwrap(),
+        };
+        let mut view = References::new(&capture);
+        let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+        for (target, color, first_character) in [
+            (Target::Url("https://test.example".into()), theme::CYAN, "h"),
+            (
+                Target::File {
+                    path: "/file.rs".into(),
+                    row: Some(4),
+                    col: Some(2),
+                },
+                theme::AMBER,
+                "/",
+            ),
+            (
+                Target::File {
+                    path: "/file.rs".into(),
+                    row: None,
+                    col: None,
+                },
+                theme::GREEN,
+                "/",
+            ),
+        ] {
+            view.occurrences[0].target = target;
+            terminal
+                .draw(|frame| view.draw_tooltip(frame, frame.area(), 9))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            assert_eq!(buffer[(2, 2)].symbol(), "╭");
+            assert_eq!(buffer[(2, 2)].fg, color);
+            assert_eq!(buffer[(2, 5)].symbol(), "╰");
+            assert_eq!(buffer[(3, 3)].symbol(), " ");
+            assert_eq!(buffer[(4, 3)].symbol(), first_character);
+            assert_eq!(buffer[(4, 3)].bg, theme::PANEL);
+            assert_eq!(buffer[(4, 4)].symbol(), "E");
+            assert_eq!(buffer[(4, 1)].bg, Color::Reset);
+            assert_eq!(buffer[(4, 9)].bg, Color::Reset);
+        }
+    }
+
+    #[test]
+    fn tooltip_fits_above_cursor_and_hud_and_hides_in_tiny_areas() {
+        let capture = PaneCapture {
+            context: SessionContext::default(),
+            snapshot: parse_frame(20, 6, "[4;20H]8;;https://test.example/宽字符x").unwrap(),
+        };
+        let view = References::new(&capture);
+        let mut terminal = Terminal::new(TestBackend::new(12, 6)).unwrap();
+        terminal
+            .draw(|frame| view.draw_tooltip(frame, Rect::new(2, 0, 8, 6), 5))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(2, 0)].symbol(), "╭");
+        assert_eq!(buffer[(9, 2)].symbol(), "╯");
+        assert_eq!(buffer[(7, 1)].symbol(), "…");
+        assert_eq!(buffer[(9, 3)].bg, Color::Reset);
+        assert_eq!(buffer[(9, 5)].bg, Color::Reset);
+
+        for area in [Rect::new(2, 0, 7, 6), Rect::new(2, 1, 8, 3)] {
+            terminal
+                .draw(|frame| view.draw_tooltip(frame, area, 4))
+                .unwrap();
+            assert!(
+                terminal
+                    .backend()
+                    .buffer()
+                    .content()
+                    .iter()
+                    .all(|cell| cell.symbol() == " ")
+            );
+        }
+    }
 
     #[test]
     fn keeps_duplicate_occurrences_navigable_and_syncs_unique_list_entries() {

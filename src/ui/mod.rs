@@ -388,7 +388,7 @@ mod tests {
     fn refs_draws_at_original_coordinates_with_and_without_the_drawer() {
         let snapshot = parse_frame(
             90, 12,
-            "\x1b[38;2;20;60;90;48;5;17mTOP\x1b[0m\x1b[4;8Hhttps://test.example\x1b[8;12HMIDDLE\x1b[12;4HBOTTOM",
+            "\x1b[38;2;20;60;90;48;5;17mTOP\x1b[0m\x1b[4;8Hhttps://test.example\x1b[9;12HMIDDLE\x1b[12;4HBOTTOM",
         ).unwrap();
         let mut app = App::new(Overlay {
             binary: "herdr".into(),
@@ -415,7 +415,7 @@ mod tests {
             assert_eq!(top.fg, Color::Rgb(20, 60, 90));
             assert_eq!(top.bg, Color::Indexed(17));
             assert!(top.modifier.contains(Modifier::DIM));
-            assert_eq!(buffer[(11, 7)].symbol(), "M");
+            assert_eq!(buffer[(11, 8)].symbol(), "M");
             assert_eq!(buffer[(3, 11)].symbol(), "B");
             assert_eq!(buffer[(7, 3)].symbol(), "h");
             assert_eq!(buffer[(7, 3)].fg, theme::CYAN);
