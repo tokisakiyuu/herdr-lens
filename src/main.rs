@@ -23,7 +23,33 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Deserialize)]
 struct Invocation {
     focused_pane_id: Option<String>,
+    workspace_id: Option<String>,
 }
+
+#[derive(Deserialize)]
+struct PaneListResponse {
+    result: PaneList,
+}
+
+#[derive(Deserialize)]
+struct PaneList {
+    panes: Vec<ListedPane>,
+}
+
+#[derive(Deserialize)]
+struct ListedPane {
+    pane_id: String,
+    tab_id: String,
+    label: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OverlayAction<'a> {
+    Close(&'a str),
+    Open { stale: Vec<&'a str> },
+}
+
+const HARNESS_LABEL: &str = "Rimuru Harness";
 
 #[derive(Deserialize, Serialize)]
 struct PaneCapture {
@@ -72,7 +98,13 @@ fn run() -> Result<()> {
             let pane = context
                 .focused_pane_id
                 .ok_or("No source pane in the plugin invocation context")?;
-            open_overlay(&binary, &pane, state_dir, tab)
+            toggle_overlay(
+                &binary,
+                &pane,
+                context.workspace_id.as_deref(),
+                state_dir,
+                tab,
+            )
         }
         None => {
             let name = env::var("RIMURU_TUI_OVERLAY")?;
@@ -108,6 +140,76 @@ fn startup_tab(args: &[String], default: Option<&str>) -> Result<ui::Tab> {
         "git" => Ok(ui::Tab::Git),
         "files" => Ok(ui::Tab::Files),
         _ => Err(format!("Unknown startup tab {tab:?}. {USAGE}").into()),
+    }
+}
+
+fn parse_pane_list(response: &[u8]) -> Result<Vec<ListedPane>> {
+    Ok(serde_json::from_slice::<PaneListResponse>(response)?
+        .result
+        .panes)
+}
+
+fn overlay_action<'a>(panes: &'a [ListedPane], focused_pane: &str) -> Result<OverlayAction<'a>> {
+    let source = panes
+        .iter()
+        .find(|pane| pane.pane_id == focused_pane)
+        .ok_or_else(|| {
+            format!("Focused pane {focused_pane} is missing from the Herdr pane list")
+        })?;
+    if source.label.as_deref() == Some(HARNESS_LABEL) {
+        return Ok(OverlayAction::Close(&source.pane_id));
+    }
+    let stale = panes
+        .iter()
+        .filter(|pane| pane.tab_id == source.tab_id && pane.label.as_deref() == Some(HARNESS_LABEL))
+        .map(|pane| pane.pane_id.as_str())
+        .collect();
+    Ok(OverlayAction::Open { stale })
+}
+
+fn close_overlay(binary: &OsStr, pane: &str) -> Result<()> {
+    let output = Command::new(binary)
+        .args(["plugin", "pane", "close", pane])
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "herdr plugin pane close {pane} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn toggle_overlay(
+    binary: &OsStr,
+    pane: &str,
+    workspace: Option<&str>,
+    state_dir: PathBuf,
+    tab: ui::Tab,
+) -> Result<()> {
+    let mut list = Command::new(binary);
+    list.args(["pane", "list"]);
+    if let Some(workspace) = workspace {
+        list.args(["--workspace", workspace]);
+    }
+    let output = list.output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "herdr pane list failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
+    }
+    let panes = parse_pane_list(&output.stdout)?;
+    match overlay_action(&panes, pane)? {
+        OverlayAction::Close(overlay) => close_overlay(binary, overlay),
+        OverlayAction::Open { stale } => {
+            for overlay in stale {
+                let _ = close_overlay(binary, overlay);
+            }
+            open_overlay(binary, pane, state_dir, tab)
+        }
     }
 }
 
@@ -156,6 +258,37 @@ fn copy_target(target: impl AsRef<[u8]>, mut output: impl Write) -> io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_and_scopes_overlay_cleanup_to_the_source_tab() {
+        let panes = parse_pane_list(
+            br#"{"id":"cli:pane:list","result":{"type":"pane_list","panes":[
+            {"pane_id":"w1:p1","tab_id":"w1:t1","focused":true},
+            {"pane_id":"w1:p2","tab_id":"w1:t1","label":"Rimuru Harness","focused":false},
+            {"pane_id":"w1:p3","tab_id":"w1:t1","label":"Rimuru Harness","focused":false},
+            {"pane_id":"w1:p4","tab_id":"w1:t1","label":"Editor"},
+            {"pane_id":"w1:p5","tab_id":"w1:t2","label":"Rimuru Harness"},
+            {"pane_id":"w1:p6","tab_id":"w1:t3","label":"Shell"}
+        ]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            overlay_action(&panes, "w1:p1").unwrap(),
+            OverlayAction::Open {
+                stale: vec!["w1:p2", "w1:p3"]
+            }
+        );
+        assert_eq!(
+            overlay_action(&panes, "w1:p2").unwrap(),
+            OverlayAction::Close("w1:p2")
+        );
+        assert_eq!(
+            overlay_action(&panes, "w1:p6").unwrap(),
+            OverlayAction::Open { stale: vec![] }
+        );
+        assert!(overlay_action(&panes, "missing").is_err());
+        assert!(parse_pane_list(br#"{"result":{}}"#).is_err());
+    }
 
     #[test]
     fn launch_flag_overrides_environment_and_refs_is_the_default() {

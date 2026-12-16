@@ -216,12 +216,16 @@ struct LayoutResult {
 
 #[derive(Deserialize)]
 struct PaneLayout {
+    area: Viewport,
+    zoomed: bool,
+    focused_pane_id: Option<String>,
     panes: Vec<PaneRect>,
 }
 
 #[derive(Deserialize)]
 struct PaneRect {
     pane_id: String,
+    focused: Option<bool>,
     rect: Viewport,
 }
 
@@ -242,15 +246,25 @@ fn viewport(binary: &OsStr, pane: &str) -> Result<(u16, u16)> {
         )
         .into());
     }
-    let layout: LayoutResponse = serde_json::from_slice(&output.stdout)?;
-    layout
+    viewport_from_layout(&output.stdout, pane)
+}
+
+fn viewport_from_layout(response: &[u8], pane: &str) -> Result<(u16, u16)> {
+    let layout = serde_json::from_slice::<LayoutResponse>(response)?
         .result
-        .layout
+        .layout;
+    let entry = layout
         .panes
-        .into_iter()
+        .iter()
         .find(|entry| entry.pane_id == pane)
-        .map(|entry| (entry.rect.width, entry.rect.height))
-        .ok_or_else(|| format!("Pane {pane} is missing from its layout").into())
+        .ok_or_else(|| format!("Pane {pane} is missing from its layout"))?;
+    let focused = entry.focused == Some(true) || layout.focused_pane_id.as_deref() == Some(pane);
+    let viewport = if layout.zoomed && focused {
+        &layout.area
+    } else {
+        &entry.rect
+    };
+    Ok((viewport.width, viewport.height))
 }
 
 pub fn capture(binary: &OsStr, pane: &str, original_size: Option<(u16, u16)>) -> Result<Snapshot> {
@@ -431,6 +445,31 @@ fn split_osc(value: &str) -> Option<(&str, &str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uses_the_tab_area_only_for_the_focused_zoomed_pane() {
+        let mut response = serde_json::json!({
+            "result": { "layout": {
+                "zoomed": true,
+                "area": { "width": 108, "height": 44 },
+                "panes": [
+                    { "pane_id": "w1:p1", "focused": true, "rect": { "width": 14, "height": 44 } },
+                    { "pane_id": "w1:p2", "rect": { "width": 94, "height": 44 } }
+                ]
+            } }
+        });
+        let size = |response: &serde_json::Value, id| {
+            viewport_from_layout(&serde_json::to_vec(response).unwrap(), id).unwrap()
+        };
+        assert_eq!(size(&response, "w1:p1"), (108, 44));
+        assert_eq!(size(&response, "w1:p2"), (94, 44));
+        response["result"]["layout"]["panes"][0]["focused"] = false.into();
+        response["result"]["layout"]["focused_pane_id"] = "w1:p1".into();
+        assert_eq!(size(&response, "w1:p1"), (108, 44));
+        response["result"]["layout"]["zoomed"] = false.into();
+        assert_eq!(size(&response, "w1:p1"), (14, 44));
+        assert!(viewport_from_layout(&serde_json::to_vec(&response).unwrap(), "missing").is_err());
+    }
 
     #[test]
     fn preserves_sgr_colors_and_modifiers_per_cell() {
