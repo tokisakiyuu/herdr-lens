@@ -1,5 +1,6 @@
 use ratatui::{
     Frame,
+    buffer::{Buffer, CellDiffOption, CellWidth},
     layout::{Alignment, Constraint, Flex, Layout, Rect},
     style::{Color, Style},
     text::Line,
@@ -21,10 +22,43 @@ pub const RED: Color = Color::Rgb(0xf7, 0x76, 0x8e);
 pub const SELECTION: Style = Style::new().bg(SELECTED);
 
 pub fn paint(frame: &mut Frame, area: Rect, background: Color) {
+    let area = area.intersection(*frame.buffer_mut().area());
+    if area.is_empty() {
+        return;
+    }
+    clear_crossing_glyphs(frame.buffer_mut(), area);
     frame.render_widget(Clear, area);
     frame
         .buffer_mut()
         .set_style(area, Style::new().fg(TEXT).bg(background));
+}
+
+fn clear_crossing_glyphs(buffer: &mut Buffer, area: Rect) {
+    let bounds = *buffer.area();
+    if area.left() == bounds.left() && area.right() == bounds.right() {
+        return;
+    }
+    for y in area.top()..area.bottom() {
+        // Walk glyph starts so this also finds a head several columns before an edge.
+        let mut x = bounds.left();
+        while x < area.right() {
+            let end = x
+                .saturating_add(buffer[(x, y)].cell_width().max(1))
+                .min(bounds.right());
+            if end > area.left() {
+                for col in (x..area.left()).chain(area.right()..end) {
+                    let cell = &mut buffer[(col, y)];
+                    let style = cell.style();
+                    cell.reset();
+                    // A previous wide glyph can still occupy this terminal cell when both
+                    // buffers record a blank here.
+                    cell.set_style(style)
+                        .set_diff_option(CellDiffOption::AlwaysUpdate);
+                }
+            }
+            x = end;
+        }
+    }
 }
 
 pub fn inset(area: Rect, horizontal: u16, vertical: u16) -> Rect {
@@ -64,4 +98,55 @@ pub fn card(frame: &mut Frame, area: Rect, title: Line<'_>) -> Rect {
     paint(frame, band, BAR);
     frame.render_widget(title.alignment(Alignment::Left), inset(band, 1, 0));
     inset(body, 1, 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU16;
+
+    use ratatui::{
+        Terminal,
+        backend::TestBackend,
+        widgets::{Block, BorderType},
+    };
+
+    use super::*;
+
+    #[test]
+    fn clears_the_full_outside_span_of_glyphs_wider_than_two_cells() {
+        let mut terminal = Terminal::new(TestBackend::new(14, 4)).unwrap();
+        let overlay = Rect::new(4, 0, 5, 3);
+        terminal
+            .draw(|frame| {
+                let buffer = frame.buffer_mut();
+                for (head, tail) in [(2, 3), (8, 9)] {
+                    buffer[(head, 1)]
+                        .set_symbol("界")
+                        .set_style(Style::new().bg(BASE))
+                        .set_diff_option(CellDiffOption::ForcedWidth(NonZeroU16::new(3).unwrap()));
+                    buffer[(tail, 1)]
+                        .set_symbol("")
+                        .set_style(Style::new().bg(BASE))
+                        .set_diff_option(CellDiffOption::Skip);
+                }
+                buffer[(10, 1)]
+                    .set_symbol("")
+                    .set_diff_option(CellDiffOption::Skip);
+                buffer[(11, 1)].set_symbol("X");
+                paint(frame, overlay, PANEL);
+                frame.render_widget(Block::bordered().border_type(BorderType::Rounded), overlay);
+                let buffer = frame.buffer_mut();
+                for x in [2, 3, 9, 10] {
+                    assert_eq!(buffer[(x, 1)].symbol(), " ");
+                    assert_eq!(buffer[(x, 1)].diff_option, CellDiffOption::AlwaysUpdate);
+                }
+                assert_eq!(buffer[(2, 1)].bg, BASE);
+                assert_eq!(buffer[(9, 1)].bg, BASE);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(4, 1)].symbol(), "│");
+        assert_eq!(buffer[(8, 1)].symbol(), "│");
+        assert_eq!(buffer[(11, 1)].symbol(), "X");
+    }
 }

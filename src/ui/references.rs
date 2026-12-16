@@ -7,6 +7,7 @@ use std::{
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     Frame,
+    buffer::CellWidth,
     layout::{Position, Rect},
     style::{Color, Modifier, Style},
     text::Line,
@@ -276,7 +277,7 @@ impl References {
                 } else {
                     &cell.text
                 };
-                let size = symbol.width() as u16;
+                let size = symbol.cell_width();
                 if size > area.width - x {
                     continue;
                 }
@@ -312,6 +313,11 @@ impl References {
                 buffer[(area.x + x, area.y + y)]
                     .set_symbol(symbol)
                     .set_style(style);
+                for offset in 1..size {
+                    let tail = &mut buffer[(area.x + x + offset, area.y + y)];
+                    tail.reset();
+                    tail.set_style(style);
+                }
             }
         }
     }
@@ -477,6 +483,43 @@ mod tests {
     use crate::{context::SessionContext, snapshot::parse_frame};
 
     use super::*;
+
+    #[test]
+    fn tooltip_keeps_its_borders_when_both_edges_cut_wide_snapshot_glyphs() {
+        let capture = PaneCapture {
+            context: SessionContext::default(),
+            snapshot: parse_frame(
+                42,
+                10,
+                "\x1b[1;8Hhttps://x.test\x1b[3;1H\x1b[44m算这样设\x1b[3;30H🙂Z",
+            )
+            .unwrap(),
+        };
+        let mut view = References::new(&capture);
+        let mut terminal = Terminal::new(TestBackend::new(42, 10)).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                view.draw_snapshot(frame, area, &capture.snapshot);
+                let buffer = frame.buffer_mut();
+                for head in [6, 29] {
+                    assert_eq!(buffer[(head + 1, 2)].symbol(), " ");
+                    assert_eq!(buffer[(head + 1, 2)].style(), buffer[(head, 2)].style());
+                }
+            })
+            .unwrap();
+        terminal
+            .draw(|frame| view.draw(frame, frame.area(), &capture, 9))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(6, 2)].symbol(), " ");
+        assert_eq!(buffer[(6, 2)].bg, Color::Blue);
+        assert_eq!(buffer[(7, 1)].symbol(), "╭");
+        assert_eq!(buffer[(7, 2)].symbol(), "│");
+        assert_eq!(buffer[(29, 2)].symbol(), "│");
+        assert_eq!(buffer[(30, 2)].symbol(), " ");
+        assert_eq!(buffer[(31, 2)].symbol(), "Z");
+    }
 
     #[test]
     fn tooltip_has_type_colored_rounded_edges_and_padded_text() {

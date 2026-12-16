@@ -9,11 +9,13 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::{
+    buffer::CellWidth,
+    style::{Color, Modifier, Style},
+};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 use crate::Result;
 
@@ -385,7 +387,7 @@ pub(crate) fn parse_frame(width: u16, height: u16, ansi: &str) -> Result<Snapsho
                 "\n" => row = row.saturating_add(1).min(height - 1),
                 _ if !raw.starts_with('\x1b') => {
                     for grapheme in raw.graphemes(true) {
-                        let size = grapheme.width() as u16;
+                        let size = grapheme.cell_width();
                         if size == 0 || size > width - col {
                             continue;
                         }
