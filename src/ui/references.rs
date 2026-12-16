@@ -1,4 +1,6 @@
 use std::{
+    env,
+    ffi::OsString,
     io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -41,6 +43,7 @@ pub struct References {
     cursor: Position,
     show_list: bool,
     list_focused: bool,
+    browser_access: BrowserAccess,
 }
 
 impl References {
@@ -73,6 +76,7 @@ impl References {
             cursor: Position::ORIGIN,
             show_list: false,
             list_focused: false,
+            browser_access: browser_access(cfg!(target_os = "macos"), |name| env::var_os(name)),
         };
         if !view.occurrences.is_empty() {
             view.jump_to(0);
@@ -137,10 +141,9 @@ impl References {
                     );
                 }
                 return match target {
-                    Target::Url(url) => Action::Notice(match open_url(&url) {
-                        Ok(()) => format!("Opened {url}"),
-                        Err(error) => format!("Open failed: {error}"),
-                    }),
+                    Target::Url(url) => {
+                        Action::Notice(activate_url(&url, self.browser_access, open_url))
+                    }
                     Target::File { path, row, col } => Action::OpenFile { path, row, col },
                 };
             }
@@ -347,7 +350,14 @@ impl References {
             return;
         }
         let target = display_text(&reference.target.to_string());
-        let hint = "Enter open · y copy";
+        let hint = match &reference.target {
+            Target::Url(url)
+                if !is_http_url(url) || self.browser_access != BrowserAccess::Allowed =>
+            {
+                "y copy"
+            }
+            _ => "Enter open · y copy",
+        };
         let width = (target.width().max(hint.width()) + 4)
             .min(usize::from(area.width))
             .min(76);
@@ -450,13 +460,65 @@ fn wrap_target(target: &str, width: usize, max_lines: usize) -> Vec<String> {
     lines
 }
 
-fn open_url(url: &str) -> Result<()> {
-    let supported = url.split_once("://").is_some_and(|(scheme, _)| {
-        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
-    });
-    if !supported {
-        return Err("Browser actions support HTTP and HTTPS URLs.".into());
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BrowserAccess {
+    Allowed,
+    Disabled,
+    Ssh,
+    Headless,
+}
+
+fn browser_access(macos: bool, get_env: impl Fn(&str) -> Option<OsString>) -> BrowserAccess {
+    if let Some(value) = get_env("RIMURU_TUI_OPEN_URL") {
+        if ["off", "disable", "none"]
+            .iter()
+            .any(|flag| value.eq_ignore_ascii_case(flag))
+        {
+            return BrowserAccess::Disabled;
+        }
+        if value.eq_ignore_ascii_case("open") {
+            return BrowserAccess::Allowed;
+        }
     }
+    let nonempty = |key| get_env(key).is_some_and(|value| !value.is_empty());
+    if ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .into_iter()
+        .any(nonempty)
+    {
+        BrowserAccess::Ssh
+    } else if !macos && !["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(nonempty) {
+        BrowserAccess::Headless
+    } else {
+        BrowserAccess::Allowed
+    }
+}
+
+fn is_http_url(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    })
+}
+
+fn activate_url(url: &str, access: BrowserAccess, open: impl FnOnce(&str) -> Result<()>) -> String {
+    if !is_http_url(url) {
+        return "Browser actions support HTTP and HTTPS URLs.".into();
+    }
+    match access {
+        BrowserAccess::Allowed => match open(url) {
+            Ok(()) => format!("Opened {url}"),
+            Err(error) => format!("Browser open failed: {error} (press y to copy)."),
+        },
+        BrowserAccess::Disabled => {
+            "Opening URLs is disabled by RIMURU_TUI_OPEN_URL (press y to copy).".into()
+        }
+        BrowserAccess::Ssh => "Opening URLs is disabled over SSH (press y to copy).".into(),
+        BrowserAccess::Headless => {
+            "Opening URLs requires a desktop session (press y to copy).".into()
+        }
+    }
+}
+
+fn open_url(url: &str) -> Result<()> {
     let program = if cfg!(target_os = "macos") {
         "open"
     } else {
@@ -484,6 +546,144 @@ mod tests {
 
     use super::*;
 
+    fn access_with(macos: bool, values: &[(&str, &str)]) -> BrowserAccess {
+        browser_access(macos, |name| {
+            values
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).into())
+        })
+    }
+
+    #[test]
+    fn explicit_browser_setting_overrides_automatic_detection() {
+        for mode in ["off", "DiSaBlE", "NONE"] {
+            assert_eq!(
+                access_with(true, &[("RIMURU_TUI_OPEN_URL", mode)]),
+                BrowserAccess::Disabled
+            );
+        }
+        assert_eq!(
+            access_with(
+                false,
+                &[
+                    ("RIMURU_TUI_OPEN_URL", "OpEn"),
+                    ("SSH_CONNECTION", "present")
+                ]
+            ),
+            BrowserAccess::Allowed
+        );
+        assert_eq!(
+            access_with(
+                true,
+                &[
+                    ("RIMURU_TUI_OPEN_URL", "unknown"),
+                    ("SSH_TTY", "/dev/ttys1")
+                ]
+            ),
+            BrowserAccess::Ssh
+        );
+    }
+
+    #[test]
+    fn any_nonempty_ssh_indicator_disables_browser_opening() {
+        for indicator in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"] {
+            for macos in [true, false] {
+                assert_eq!(
+                    access_with(macos, &[(indicator, "present"), ("DISPLAY", ":0")]),
+                    BrowserAccess::Ssh
+                );
+            }
+        }
+        assert_eq!(
+            access_with(
+                true,
+                &[("SSH_CONNECTION", ""), ("SSH_CLIENT", ""), ("SSH_TTY", "")]
+            ),
+            BrowserAccess::Allowed
+        );
+    }
+
+    #[test]
+    fn linux_requires_a_display_and_local_macos_does_not() {
+        assert_eq!(access_with(false, &[]), BrowserAccess::Headless);
+        assert_eq!(
+            access_with(false, &[("DISPLAY", ""), ("WAYLAND_DISPLAY", "")]),
+            BrowserAccess::Headless
+        );
+        assert_eq!(
+            access_with(false, &[("DISPLAY", ":0")]),
+            BrowserAccess::Allowed
+        );
+        assert_eq!(
+            access_with(false, &[("WAYLAND_DISPLAY", "wayland-0")]),
+            BrowserAccess::Allowed
+        );
+        assert_eq!(access_with(true, &[]), BrowserAccess::Allowed);
+    }
+
+    #[test]
+    fn opens_only_supported_urls_when_access_is_allowed() {
+        for (access, reason) in [
+            (BrowserAccess::Disabled, "RIMURU_TUI_OPEN_URL"),
+            (BrowserAccess::Ssh, "over SSH"),
+            (BrowserAccess::Headless, "requires a desktop session"),
+        ] {
+            let notice = activate_url("https://example.test", access, |_| {
+                panic!("unexpected browser launch")
+            });
+            assert!(notice.contains(reason));
+            assert!(notice.contains("press y to copy"));
+        }
+        let url = "HTTP://example.test";
+        assert_eq!(
+            activate_url(url, BrowserAccess::Allowed, |target| {
+                assert_eq!(target, url);
+                Ok(())
+            }),
+            format!("Opened {url}")
+        );
+        assert!(
+            activate_url(url, BrowserAccess::Allowed, |_| Err(
+                "opener unavailable".into()
+            ))
+            .contains("press y to copy")
+        );
+        assert!(
+            activate_url(
+                "mailto:help@example.test",
+                BrowserAccess::Allowed,
+                |_| panic!("unexpected browser launch")
+            )
+            .contains("support HTTP and HTTPS")
+        );
+    }
+
+    #[test]
+    fn ssh_enter_shows_notice_and_tooltip_only_offers_copy() {
+        let capture = PaneCapture {
+            context: SessionContext::default(),
+            snapshot: parse_frame(50, 10, "https://example.test").unwrap(),
+        };
+        let mut view = References::new(&capture);
+        view.browser_access = BrowserAccess::Ssh;
+        let key = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(matches!(
+            view.handle_key(key, capture.snapshot.size()),
+            Action::Notice(message) if message == "Opening URLs is disabled over SSH (press y to copy)."
+        ));
+        let mut terminal = Terminal::new(TestBackend::new(50, 10)).unwrap();
+        terminal
+            .draw(|frame| view.draw_tooltip(frame, frame.area(), 9))
+            .unwrap();
+        let row = terminal.backend().buffer().content()[150..200]
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(row.contains("y copy"));
+        assert!(!row.contains("Enter"));
+    }
+
     #[test]
     fn tooltip_keeps_its_borders_when_both_edges_cut_wide_snapshot_glyphs() {
         let capture = PaneCapture {
@@ -496,6 +696,7 @@ mod tests {
             .unwrap(),
         };
         let mut view = References::new(&capture);
+        view.browser_access = BrowserAccess::Allowed;
         let mut terminal = Terminal::new(TestBackend::new(42, 10)).unwrap();
         terminal
             .draw(|frame| {
@@ -528,6 +729,7 @@ mod tests {
             snapshot: parse_frame(40, 10, "[2;3H]8;;https://test.examplelink]8;;").unwrap(),
         };
         let mut view = References::new(&capture);
+        view.browser_access = BrowserAccess::Allowed;
         let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
         for (target, color, first_character) in [
             (Target::Url("https://test.example".into()), theme::CYAN, "h"),

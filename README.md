@@ -20,9 +20,17 @@ File targets copy as resolved paths with an optional `:row:col` suffix.
 | `Tab` / `Shift+Tab` | Jump forward or back through references |
 | `f` / `v` | Switch focus / toggle the reference list |
 | `y` | Copy the selected target via OSC 52 |
-| `Enter` | Open an HTTP(S) URL or jump to a local file preview in Files |
+| `Enter` | Open an HTTP(S) URL when enabled, or jump to a local file preview in Files |
 | `r` | Recapture the original pane and its session metadata |
 | `q` / `Esc` | Close the preview or overlay |
+
+Refs disables opening HTTP(S) URLs when any of `SSH_CONNECTION`,
+`SSH_CLIENT`, or `SSH_TTY` is nonempty in the overlay environment. On Linux,
+it also disables opening when both `DISPLAY` and `WAYLAND_DISPLAY` are empty
+or unset. Press `y` to copy a link via OSC 52. Set
+`RIMURU_TUI_OPEN_URL=off` to disable browser opening explicitly, or
+`RIMURU_TUI_OPEN_URL=open` to allow it on the plugin host even over SSH.
+The values `disable` and `none` also disable opening.
 
 ## Git changes
 
