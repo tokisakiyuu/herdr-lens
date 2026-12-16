@@ -6,6 +6,21 @@ when available. Press `1`, `2`, or `3` to switch between Refs, Git, and Files.
 Press `?` to open keyboard help and `?`, `Esc`, or `q` to close it. While
 editing a Files search, `?` is part of the query.
 
+Press `Space` to open the context menu in the lower-right corner. Press
+`Space` again, `Esc`, or an unassigned key to dismiss it. In search and
+comment editors, Space inserts a space.
+
+| Leader sequence | Action |
+| --- | --- |
+| `Space e` / `Space f` | Files |
+| `Space g` / `Space r` | Git / Refs |
+| `Space s` | Insert the queued review and close Rimuru |
+| `Space R` / `Space q` / `Space ?` | Refresh / quit Rimuru / show all shortcuts |
+
+The menu also lists actions for the active view, such as `Space l` for the
+Refs drawer, `Space o` to open a reference or changed file, `Space /` to
+search the file tree, and `Space c` to comment in Files.
+
 In Refs, cyan marks URLs and OSC 8 hyperlinks, yellow marks file locations,
 and green marks existing files. The snapshot keeps its original terminal
 coordinates and ANSI colors, with a floating status badge and target tooltip.
@@ -59,7 +74,7 @@ expanded.
 | Key | Files action |
 | --- | --- |
 | `j` / `k` / `↓` / `↑` | Select a node and preview the file or see a directory summary |
-| `Enter` / `Space` | Toggle the selected folder |
+| `Enter` | Toggle the selected folder |
 | `l` / `→` | Expand a folder or move to its first visible child |
 | `h` / `←` | Collapse an expanded folder or move to its parent |
 | `/` | Filter paths and expand matching branches. `Enter` confirms, and `Esc` cancels or clears the filter |
@@ -79,8 +94,9 @@ the target range and moves the cursor to its first line.
 
 | Key | Code review action |
 | --- | --- |
-| `Space` / `x` | Space adds the current line or removes its selection. x removes the selection under the cursor |
-| `v` / `V` | Start a visual range. Move the cursor, then press v again to lock the range and keep earlier selections |
+| `v` / `V` | Start or lock a visual line range. Press `vv` to select one line |
+| `x` / `d` | Remove the selection under the cursor |
+| `Space X` | Clear all line selections in the current file |
 | `[` / `]` | Jump to the previous or next selection |
 | `a` | Toggle the whole-file reference if nothing is selected. Line selections are already queued |
 | `c` | Comment below the current or only selection. An active visual range locks first. With no selection, comment above the preview |
@@ -92,7 +108,7 @@ session. Press `Enter` in a comment editor to save the card. Press `c` again
 to edit it. Removing a selection also removes its queued comment. The file
 tree marks queued files with `●`, and the header shows the item count.
 
-From any tab, press `S` or `Ctrl+s` outside an editor to insert all items
+From any tab, press `S`, `Ctrl+s`, or `Space s` outside an editor to insert all items
 into the original Agent input and close Rimuru. The batch is sorted by
 path, with each whole-file item before its line ranges. For example:
 

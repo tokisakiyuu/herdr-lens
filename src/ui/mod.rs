@@ -2,6 +2,7 @@ mod comment;
 mod files;
 mod git;
 mod help;
+mod leader;
 mod preview;
 mod references;
 mod theme;
@@ -46,6 +47,7 @@ pub struct App {
     git: Option<GitView>,
     status: Option<String>,
     help: Option<Help>,
+    leader_open: bool,
 }
 
 impl App {
@@ -60,6 +62,7 @@ impl App {
             git: None,
             status: None,
             help: None,
+            leader_open: false,
         };
         app.switch_tab(startup);
         app
@@ -78,7 +81,7 @@ impl App {
         graphics: &mut KittyOutput<io::Stdout>,
     ) -> io::Result<()> {
         loop {
-            if self.help.is_some() {
+            if self.help.is_some() || self.leader_open {
                 graphics.clear()?;
             }
             let mut image_area = None;
@@ -131,6 +134,30 @@ impl App {
             self.files.as_mut().unwrap().handle_review_key(key, base);
             return true;
         }
+        let key = if self.leader_open {
+            if key.kind != KeyEventKind::Press {
+                return true;
+            }
+            self.leader_open = false;
+            match self.leader_context().action(key) {
+                Some(leader::Action::Key(code)) => KeyEvent::new(code, KeyModifiers::NONE),
+                Some(leader::Action::Quit) => return false,
+                Some(leader::Action::ClearSelections) => {
+                    self.status = None;
+                    self.files.as_mut().unwrap().clear_selections();
+                    return true;
+                }
+                None => return true,
+            }
+        } else if self.help.is_none() && key.code == KeyCode::Char(' ') && key.modifiers.is_empty()
+        {
+            if key.kind == KeyEventKind::Press {
+                self.leader_open = true;
+            }
+            return true;
+        } else {
+            key
+        };
         let send_review = key.kind == KeyEventKind::Press
             && !key
                 .modifiers
@@ -276,6 +303,21 @@ impl App {
         }
     }
 
+    fn leader_context(&self) -> leader::Context {
+        match self.tab {
+            Tab::Refs => leader::Context::Refs,
+            Tab::Git => leader::Context::Git,
+            Tab::Files => match self
+                .files
+                .as_ref()
+                .and_then(Files::expanded_preview_is_text)
+            {
+                Some(text) => leader::Context::FilesPreview { text },
+                None => leader::Context::FilesTree,
+            },
+        }
+    }
+
     fn draw(&mut self, frame: &mut Frame) -> Option<Rect> {
         let area = frame.area();
         let image_area = if self.tab == Tab::Refs {
@@ -295,6 +337,11 @@ impl App {
         };
         if let Some(help) = &mut self.help {
             help.draw(frame);
+            return None;
+        }
+        if self.leader_open {
+            let queued = self.files.as_ref().map_or(0, Files::queued_count);
+            self.leader_context().draw(frame, queued);
             return None;
         }
         image_area
@@ -341,7 +388,10 @@ impl App {
         {
             spans.push(review_badge(count));
         }
-        spans.push(Span::styled(" ? ", Style::new().fg(theme::BLUE).bold()));
+        spans.push(Span::styled(
+            " Space ? ",
+            Style::new().fg(theme::BLUE).bold(),
+        ));
         let line = Line::from(spans);
         let width = line.width().min(usize::from(area.width)) as u16;
         let hud = Rect::new(area.right() - width, y, width, 1);
@@ -414,13 +464,17 @@ impl App {
             let hint = if files.editing_search() || files.editing_comment() {
                 files.hint()
             } else {
-                format!("? help · {}", files.hint())
+                format!("Space menu · ? help · {}", files.hint())
             };
             (hint, files.status(), image_area)
         } else {
             let git = self.git.as_mut().unwrap();
             let image_area = git.draw(frame, body);
-            (format!("? help · {}", git.hint()), git.status(), image_area)
+            (
+                format!("Space menu · ? help · {}", git.hint()),
+                git.status(),
+                image_area,
+            )
         };
         theme::paint(frame, footer, theme::BAR);
         let mut spans = Vec::with_capacity(2);
@@ -630,7 +684,9 @@ mod tests {
         assert!(!screen(&mut app).contains("code.rs"));
         press(&mut app, KeyCode::Char('2'));
         assert!(screen(&mut app).contains("Staged"));
-        press(&mut app, KeyCode::Char('o'));
+        leader_key(&mut app, KeyCode::Char('z'));
+        assert!(!screen(&mut app).contains("Staged"));
+        leader_key(&mut app, KeyCode::Char('o'));
         assert_eq!(app.tab, Tab::Files);
         assert!(screen(&mut app).contains("code.rs:1"));
         press(&mut app, KeyCode::Esc);
@@ -800,7 +856,8 @@ mod tests {
         save_comment(&mut app, "second range");
         for code in [
             KeyCode::Char('G'),
-            KeyCode::Char(' '),
+            KeyCode::Char('v'),
+            KeyCode::Char('v'),
             KeyCode::Char('q'),
             KeyCode::Char('a'),
         ] {
@@ -845,6 +902,203 @@ mod tests {
             })
         );
         assert_eq!(attempts, 2);
+    }
+
+    fn leader_key(app: &mut App, code: KeyCode) {
+        press(app, KeyCode::Char(' '));
+        assert!(app.leader_open);
+        press(app, code);
+        assert!(!app.leader_open);
+    }
+
+    #[test]
+    fn leader_draws_a_rounded_bottom_right_menu_for_each_context() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("code.rs"), "fn main() {}").unwrap();
+        let mut app = refs_app("TOP", root.path());
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+
+        for (key, items, absent) in [
+            (
+                KeyCode::Char('1'),
+                ["Toggle refs list", "Open selected"],
+                "Search files",
+            ),
+            (
+                KeyCode::Char('2'),
+                ["Open in Files", "Toggle expand diff"],
+                "Open selected",
+            ),
+            (
+                KeyCode::Char('3'),
+                ["Search files", "Toggle hidden/ignored"],
+                "Visual line select",
+            ),
+            (
+                KeyCode::Enter,
+                ["Visual line select", "Clear file selections"],
+                "Search files",
+            ),
+        ] {
+            press(&mut app, key);
+            press(&mut app, KeyCode::Char(' '));
+            assert!(app.leader_open);
+            terminal
+                .draw(|frame| {
+                    app.draw(frame);
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let rows: Vec<String> = buffer
+                .content()
+                .chunks(100)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+                .collect();
+            assert_eq!(buffer[(98, 18)].symbol(), "╯");
+            assert_eq!(buffer[(98, 18)].fg, theme::BLUE);
+            let corner = rows
+                .iter()
+                .position(|row| row.contains("╭ Space "))
+                .unwrap();
+            assert!(rows[corner].ends_with("╮ "));
+            let menu_start = rows[corner].chars().position(|ch| ch == '╭').unwrap();
+            let menu = rows[corner..=18]
+                .iter()
+                .map(|row| row.chars().skip(menu_start).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n");
+            for item in items
+                .into_iter()
+                .chain(["e / f", "Send review & close", "All shortcuts"])
+            {
+                assert!(menu.contains(item), "{menu}");
+            }
+            assert!(!menu.contains(absent), "{menu}");
+            if app.tab == Tab::Refs {
+                assert!(rows[0].starts_with("TOP"));
+                assert!(rows[19].contains("Space ?"));
+            }
+            press(&mut app, KeyCode::Esc);
+            assert!(!app.leader_open);
+        }
+    }
+
+    #[test]
+    fn leader_dispatches_view_actions_and_does_not_forward_unmapped_keys() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("code.rs"), "first\nsecond\nthird").unwrap();
+        let mut app = refs_app("code.rs:2", root.path());
+
+        leader_key(&mut app, KeyCode::Char('l'));
+        assert!(screen(&mut app).contains("References"));
+        leader_key(&mut app, KeyCode::Char('g'));
+        assert_eq!(app.tab, Tab::Git);
+        leader_key(&mut app, KeyCode::Char('3'));
+        assert_eq!(app.tab, Tab::Git);
+        leader_key(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.tab, Tab::Git);
+        leader_key(&mut app, KeyCode::Char('f'));
+        assert_eq!(app.tab, Tab::Files);
+        leader_key(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.tab, Tab::Refs);
+        leader_key(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.tab, Tab::Files);
+        assert!(screen(&mut app).contains("2  second"));
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 1);
+
+        leader_key(&mut app, KeyCode::Char('x'));
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 0);
+        for ch in ['v', 'v', 'j', 'v', 'v'] {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 2);
+        leader_key(&mut app, KeyCode::Char('X'));
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 0);
+        assert!(screen(&mut app).contains("2  second"));
+
+        leader_key(&mut app, KeyCode::Char('?'));
+        assert!(app.help.is_some());
+        press(&mut app, KeyCode::Char(' '));
+        assert!(app.help.is_some() && !app.leader_open);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char(' '));
+        assert!(!app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)));
+        assert!(!app.leader_open);
+    }
+
+    #[test]
+    fn leader_search_comment_citation_and_send_respect_input_focus() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("code.rs"), "code").unwrap();
+        let mut app = refs_app("", root.path());
+        app.overlay.capture.context.pane_id = "w3:p7".into();
+        leader_key(&mut app, KeyCode::Char('e'));
+        assert_eq!(app.tab, Tab::Files);
+
+        leader_key(&mut app, KeyCode::Char('/'));
+        for ch in "code rs".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        assert!(screen(&mut app).contains("/code rs"));
+        assert!(!app.leader_open);
+        press(&mut app, KeyCode::Esc);
+
+        leader_key(&mut app, KeyCode::Char('a'));
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 1);
+        leader_key(&mut app, KeyCode::Char('a'));
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 0);
+        leader_key(&mut app, KeyCode::Char('c'));
+        for ch in "review this".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        assert!(screen(&mut app).contains("review this"));
+        assert!(!app.leader_open);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char(' '));
+        assert!(screen(&mut app).contains("Send review (1)"));
+        let mut calls = 0;
+        assert!(
+            !app.handle_key_with(send_key('s', KeyModifiers::NONE), |_, pane, text| {
+                calls += 1;
+                assert_eq!(pane, "w3:p7");
+                assert_eq!(text, "[code.rs]\nreview this");
+                Ok(())
+            })
+        );
+        assert_eq!(calls, 1);
+        assert!(!app.leader_open);
+    }
+
+    #[test]
+    fn leader_hides_and_restores_the_kitty_image() {
+        let root = tempfile::tempdir().unwrap();
+        image::DynamicImage::new_rgba8(4, 2)
+            .save(root.path().join("pic.png"))
+            .unwrap();
+        let mut app = refs_app("", root.path());
+        leader_key(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Enter);
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        let mut bytes = Vec::new();
+        let mut graphics = KittyOutput::new(&mut bytes);
+        for key in [None, Some(KeyCode::Char(' ')), Some(KeyCode::Esc)] {
+            if let Some(key) = key {
+                press(&mut app, key);
+            }
+            let mut area = None;
+            terminal.draw(|frame| area = app.draw(frame)).unwrap();
+            assert_eq!(area.is_none(), app.leader_open);
+            graphics
+                .show(
+                    area.zip(app.picture())
+                        .map(|(area, picture)| (picture, area)),
+                )
+                .unwrap();
+        }
+        drop(graphics);
+        let commands = String::from_utf8(bytes).unwrap();
+        let (first, second) = commands.split_once("\x1b_Ga=d,d=a,q=2\x1b\\").unwrap();
+        assert!(first.contains("\x1b_Ga=T") && second.contains("\x1b_Ga=T"));
     }
 
     #[test]

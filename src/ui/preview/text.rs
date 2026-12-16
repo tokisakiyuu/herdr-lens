@@ -254,14 +254,14 @@ impl TextPreview {
 
     pub(super) fn escape(&mut self) -> bool {
         self.card_focus = None;
-        if self.visual.take().is_some() {
-            return true;
-        }
-        if self.selections.is_empty() {
-            return false;
-        }
+        self.visual.take().is_some() || self.clear_selections()
+    }
+
+    pub(super) fn clear_selections(&mut self) -> bool {
+        self.card_focus = None;
+        let changed = self.visual.take().is_some() || !self.selections.is_empty();
         self.selections.clear();
-        true
+        changed
     }
 
     pub(super) fn take_review(&mut self) -> Vec<Selection> {
@@ -480,11 +480,10 @@ impl TextPreview {
                 self.horizontal = 0;
             }
             (KeyCode::End | KeyCode::Char('G'), false) => self.cursor = last,
-            (KeyCode::Char(' ' | 'x'), false) if key.kind == KeyEventKind::Press => {
+            (KeyCode::Char('x' | 'd'), false) if key.kind == KeyEventKind::Press => {
+                self.visual = None;
                 if let Some(index) = self.selection_at(self.cursor) {
                     self.selections.remove(index);
-                } else if key.code == KeyCode::Char(' ') {
-                    self.insert_selection(self.cursor..=self.cursor);
                 }
             }
             (KeyCode::Char('v' | 'V'), false) if key.kind == KeyEventKind::Press => {
@@ -976,7 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn toggles_single_rows_and_expands_shrinks_and_locks_visual_ranges() {
+    fn locks_single_rows_removes_selections_and_adjusts_visual_ranges() {
         let mut preview = TextPreview::new(
             Path::new("file.txt"),
             "one\ntwo\nthree\nfour\nfive",
@@ -985,7 +984,9 @@ mod tests {
         let input = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let mut terminal = Terminal::new(TestBackend::new(30, 5)).unwrap();
         preview.handle_key(input(KeyCode::Down));
-        preview.handle_key(input(KeyCode::Char(' ')));
+        preview.handle_key(input(KeyCode::Char('v')));
+        assert_eq!(preview.visual_rows(), Some(1..=1));
+        preview.handle_key(input(KeyCode::Char('v')));
         assert_eq!(ranges(&preview), vec![(2, 2)]);
         terminal
             .draw(|frame| preview.draw(frame, frame.area()))
@@ -995,7 +996,7 @@ mod tests {
         assert_eq!(buffer[(0, 1)].fg, theme::BASE);
         assert_eq!(buffer[(0, 1)].bg, theme::CYAN);
         assert_eq!(buffer[(29, 1)].bg, theme::LINE_CURSOR);
-        preview.handle_key(input(KeyCode::Char(' ')));
+        preview.handle_key(input(KeyCode::Char('x')));
         assert!(preview.selections.is_empty());
 
         preview.handle_key(input(KeyCode::Char('v')));
@@ -1024,7 +1025,7 @@ mod tests {
             preview.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
         };
 
-        for ch in ['G', 'v', 'k', 'v', 'g', ' '] {
+        for ch in ['G', 'v', 'k', 'v', 'g', 'v', 'v'] {
             press(&mut preview, ch);
         }
         assert_eq!(ranges(&preview), vec![(1, 1), (6, 7)]);
@@ -1046,7 +1047,7 @@ mod tests {
             press(&mut preview, ch);
         }
         assert_eq!(ranges(&preview), vec![(1, 7)]);
-        press(&mut preview, ' ');
+        press(&mut preview, 'd');
         assert!(preview.selections.is_empty());
     }
 

@@ -645,9 +645,7 @@ impl Files {
                 self.show_all = !self.show_all;
                 self.refresh();
             }
-            KeyCode::Enter | KeyCode::Char(' ')
-                if self.selected_node().is_some_and(|node| node.directory) =>
-            {
+            KeyCode::Enter if self.selected_node().is_some_and(|node| node.directory) => {
                 self.toggle_directory(false);
             }
             KeyCode::Right | KeyCode::Char('l') => self.toggle_directory(true),
@@ -672,11 +670,22 @@ impl Files {
         self.notice.as_deref()
     }
 
+    pub fn expanded_preview_is_text(&self) -> Option<bool> {
+        self.fullscreen
+            .then(|| self.preview.as_ref().is_some_and(Preview::is_text))
+    }
+
+    pub fn clear_selections(&mut self) {
+        if self.preview.as_mut().is_some_and(Preview::clear_selections) {
+            self.notice = Some("File selections cleared.".into());
+        }
+    }
+
     pub fn hint(&self) -> String {
         if self.editing_comment() {
             "Enter save · Esc cancel · ←/→ edit".into()
         } else if self.fullscreen && self.preview.as_ref().is_some_and(Preview::is_text) {
-            "Space/v select · x remove · [/] jump · a cite · c comment · q tree · Esc clear/back · j/k move · h/l scroll · Ctrl+d/u page · g/G ends · y copy".into()
+            "v select · x/d remove · [/] jump · c comment · q tree · Esc clear/back".into()
         } else if self.fullscreen {
             format!("a cite · c comment · {SCROLL_KEYS} · y copy path · q/Esc back")
         } else if self.editing_search() {
@@ -947,7 +956,7 @@ mod tests {
         assert_eq!(files.selected_relative(), Some(Path::new("dir")));
         press(&mut files, KeyCode::Down);
         assert_eq!(files.selected_relative(), Some(Path::new("dir/nested")));
-        press(&mut files, KeyCode::Char(' '));
+        press(&mut files, KeyCode::Enter);
         assert!(visible(&files).contains(&"dir/nested/note.txt"));
     }
 

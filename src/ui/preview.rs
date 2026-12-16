@@ -138,6 +138,13 @@ impl Preview {
         }
     }
 
+    pub fn clear_selections(&mut self) -> bool {
+        match &mut self.content {
+            Content::Text(text) => text.clear_selections(),
+            Content::Image(_) => false,
+        }
+    }
+
     pub fn take_review(&mut self) -> Option<Vec<Selection>> {
         match &mut self.content {
             Content::Text(text) => {
