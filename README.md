@@ -37,8 +37,9 @@ In source previews and Git diffs, swipe sideways on one row or use a
 horizontal wheel gesture to pan across long lines. Drag across rows in
 Files to select them. Rendered Markdown wraps to the viewport width.
 
-In Refs, tap a reference to select it, then tap it again or tap its
-tooltip to open it. In Files, tap a directory to toggle it, tap a file to
+In Refs, tap a reference to select it, then tap it again to open it. The
+tooltip offers clickable `Enter open` and `y copy` labels when available.
+In Files, tap a directory to toggle it, tap a file to
 preview it, and tap the selected file to expand it. Click a preview row to
 move the cursor, drag across rows and release to queue a selection, or
 click a saved comment to edit it.
@@ -53,8 +54,8 @@ File targets copy as resolved paths with an optional `:row:col` suffix.
 
 | Key | Action |
 | --- | --- |
-| `hjkl` or arrows | Move the snapshot cursor or navigate the focused list |
-| `Tab` / `Shift+Tab` | Jump forward or back through references |
+| `Tab` / `j` / `l` / `↓` / `→` | Jump to the next highlighted reference |
+| `Shift+Tab` / `k` / `h` / `↑` / `←` | Jump to the previous highlighted reference |
 | `f` / `v` | Switch focus / toggle the reference list |
 | `y` | Copy the selected target via OSC 52 |
 | `Enter` | Open an HTTP(S) URL when enabled, or jump to a local file preview in Files |

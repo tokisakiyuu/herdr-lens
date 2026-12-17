@@ -430,9 +430,7 @@ impl App {
             KeyCode::Esc => return false,
             KeyCode::Char('r') if key.kind == KeyEventKind::Press => self.refresh(),
             _ if self.tab == Tab::Refs => {
-                let action = self
-                    .refs
-                    .handle_key(key, self.overlay.capture.snapshot.size());
+                let action = self.refs.handle_key(key);
                 self.apply_reference_action(action);
             }
             _ => {}
@@ -531,7 +529,7 @@ impl App {
             if area.is_empty() {
                 return None;
             }
-            let hud_y = if self.refs.cursor().y < 2 {
+            let hud_y = if self.refs.cursor().is_none_or(|position| position.y < 2) {
                 area.bottom() - 1
             } else {
                 area.y
@@ -1824,7 +1822,7 @@ mod tests {
         let at = Position::new(49, continuation);
         click(&mut app, at);
         assert_eq!(app.tab, Tab::Refs);
-        assert_eq!(app.refs.cursor().y, 2);
+        assert_eq!(app.refs.cursor().unwrap().y, 2);
         phone_draw(&mut app, &mut terminal);
         click(&mut app, at);
         assert_eq!(app.tab, Tab::Files);
@@ -2108,17 +2106,17 @@ mod tests {
         fs::write(root.path().join("first.rs"), "first").unwrap();
         fs::write(root.path().join("other.rs"), "second").unwrap();
         let mut app = refs_app(
-            "first.rs:1\r\n\r\n   other.rs:1",
+            "first.rs:1\x1b[8;4Hother.rs:1",
             &root.path().canonicalize().unwrap(),
         );
         screen(&mut app);
         click(&mut app, Position::new(90, 0));
-        assert_eq!(app.refs.cursor(), Position::new(90, 0));
+        assert_eq!(app.refs.cursor(), Some(Position::ORIGIN));
         screen(&mut app);
-        let at = Position::new(5, 2);
+        let at = Position::new(5, 7);
         click(&mut app, at);
         assert_eq!(app.tab, Tab::Refs);
-        assert_eq!(app.refs.cursor(), Position::new(3, 2));
+        assert_eq!(app.refs.cursor(), Some(Position::new(3, 7)));
         screen(&mut app);
         click(&mut app, at);
         assert_eq!(app.tab, Tab::Files);
@@ -2145,7 +2143,7 @@ mod tests {
         let at = Position::new(90, row as u16);
         click(&mut app, at);
         assert_eq!(app.tab, Tab::Refs);
-        assert_eq!(app.refs.cursor(), Position::ORIGIN);
+        assert_eq!(app.refs.cursor(), Some(Position::ORIGIN));
         screen(&mut app);
         click(&mut app, at);
         assert_eq!(app.tab, Tab::Files);
@@ -2297,7 +2295,7 @@ mod tests {
     }
 
     #[test]
-    fn osc8_enrichment_docks_only_before_user_interaction() {
+    fn osc8_enrichment_selects_the_first_reference_or_preserves_selection() {
         let root = tempfile::tempdir().unwrap();
         let full = || {
             parse_frame(
@@ -2308,9 +2306,9 @@ mod tests {
             .unwrap()
         };
         let mut idle = refs_app("TOP\r\n\r\n    LABEL", root.path());
-        assert_eq!(idle.refs.cursor(), (0, 0).into());
+        assert_eq!(idle.refs.cursor(), None);
         idle.enrich_osc8(full(), false);
-        assert_eq!(idle.refs.cursor(), (4, 2).into());
+        assert_eq!(idle.refs.cursor(), Some(Position::new(4, 2)));
         assert_eq!(
             idle.overlay.capture.snapshot.url(4, 2),
             Some("https://test.example")
@@ -2326,7 +2324,7 @@ mod tests {
             press(&mut active, key);
         }
         active.enrich_osc8(full(), true);
-        assert_eq!(active.refs.cursor(), (1, 1).into());
+        assert_eq!(active.refs.cursor(), Some(Position::new(4, 2)));
         assert!(active.leader_open);
         press(&mut active, KeyCode::Esc);
         assert!(screen(&mut active).contains("References"));
@@ -2334,18 +2332,21 @@ mod tests {
         press(&mut active, KeyCode::Char('3'));
         active.enrich_osc8(full(), true);
         assert_eq!(active.tab, Tab::Files);
-        assert_eq!(active.refs.cursor(), (1, 1).into());
+        assert_eq!(active.refs.cursor(), Some(Position::new(4, 2)));
 
-        let mut selected = refs_app("\r\n\r\n    https://test.example", root.path());
-        assert_eq!(selected.refs.cursor(), (4, 2).into());
+        let mut selected = refs_app(
+            "https://first.example\r\n\r\n    https://test.example",
+            root.path(),
+        );
+        press(&mut selected, KeyCode::Tab);
+        assert_eq!(selected.refs.cursor(), Some(Position::new(4, 2)));
         let earlier_link = parse_frame(
             240,
             10,
-            "\x1b]8;;https://another.example\x07Earlier\x1b]8;;\x07\x1b[3;5Hhttps://test.example",
-        )
-        .unwrap();
-        selected.enrich_osc8(earlier_link, false);
-        assert_eq!(selected.refs.cursor(), (4, 2).into());
+            "\x1b]8;;https://another.example\x07Earlier\x1b]8;;\x07\x1b[2;1Hhttps://first.example\x1b[4;6Hhttps://test.example",
+        ).unwrap();
+        selected.enrich_osc8(earlier_link, true);
+        assert_eq!(selected.refs.cursor(), Some(Position::new(5, 3)));
     }
 
     #[test]
@@ -2367,7 +2368,7 @@ mod tests {
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         for drawer in [false, true] {
             if drawer {
-                app.refs.handle_key(key(KeyCode::Char('v')), (90, 12));
+                app.refs.handle_key(key(KeyCode::Char('v')));
             }
             terminal
                 .draw(|frame| {
@@ -2391,15 +2392,13 @@ mod tests {
                 if drawer { theme::PANEL } else { Color::Reset }
             );
         }
-        for _ in 0..3 {
-            app.refs.handle_key(key(KeyCode::Up), (90, 12));
-        }
+        app.refs.handle_key(key(KeyCode::Up));
         terminal
             .draw(|frame| {
                 app.draw(frame);
             })
             .unwrap();
-        assert_eq!(terminal.backend().buffer()[(89, 11)].bg, theme::BAR);
+        assert_eq!(terminal.backend().buffer()[(89, 0)].bg, theme::BAR);
         assert_eq!(terminal.backend().buffer()[(0, 0)].symbol(), "T");
     }
 }

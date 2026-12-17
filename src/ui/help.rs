@@ -30,8 +30,8 @@ const GROUPS: &[(&str, &[&str])] = &[
     (
         "Refs",
         &[
-            "hjkl / arrows   Move cursor or list selection",
-            "Tab / Shift+Tab Next / previous reference",
+            "Tab / j / l / ↓ / →   Next reference",
+            "Shift+Tab / k / h / ↑ / ←   Previous reference",
             "f / v           Switch focus / toggle list",
             "Enter / y       Open / copy target",
         ],

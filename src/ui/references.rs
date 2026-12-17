@@ -49,7 +49,7 @@ pub struct References {
     occurrences: Vec<Reference>,
     entries: Vec<(usize, usize)>,
     list: ListState,
-    cursor: Position,
+    selected: Option<usize>,
     show_list: bool,
     list_focused: bool,
     browser_access: BrowserAccess,
@@ -88,7 +88,7 @@ impl References {
             occurrences,
             entries,
             list: ListState::default(),
-            cursor: Position::ORIGIN,
+            selected: None,
             show_list: false,
             list_focused: false,
             snapshot_area: Rect::default(),
@@ -121,18 +121,27 @@ impl References {
     }
 
     pub fn enrich(&mut self, capture: &PaneCapture, interacted: bool) {
-        let had_reference = self.current().is_some();
         let mut next = Self::new(capture);
         next.show_list = self.show_list;
         next.list_focused = self.list_focused;
         next.browser_access = self.browser_access;
-        next.cursor = self.cursor;
-        *next.list.offset_mut() = self.list.offset();
-        if !interacted && !had_reference && next.current().is_none() && !next.occurrences.is_empty()
-        {
-            next.jump_to(0);
-        } else {
-            next.sync_list();
+        if let Some(previous) = self.current() {
+            let index = next
+                .occurrences
+                .iter()
+                .enumerate()
+                .filter(|(_, reference)| reference.target == previous.target)
+                .min_by_key(|(_, reference)| {
+                    (
+                        reference.y.abs_diff(previous.y),
+                        reference.columns.start.abs_diff(previous.columns.start),
+                    )
+                })
+                .map(|(index, _)| index)
+                .or_else(|| next.reference_at(Position::new(previous.columns.start, previous.y)));
+            if let Some(index) = index {
+                next.jump_to(index);
+            }
         }
         if interacted {
             next.list_hit = std::mem::take(&mut self.list_hit);
@@ -141,11 +150,12 @@ impl References {
         *self = next;
     }
 
-    pub fn cursor(&self) -> Position {
-        self.cursor
+    pub fn cursor(&self) -> Option<Position> {
+        self.current()
+            .map(|reference| Position::new(reference.columns.start, reference.y))
     }
 
-    pub fn handle_key(&mut self, key: KeyEvent, size: (u16, u16)) -> Action {
+    pub fn handle_key(&mut self, key: KeyEvent) -> Action {
         match key.code {
             KeyCode::Char('v') => {
                 self.show_list = !self.show_list;
@@ -153,33 +163,22 @@ impl References {
                     self.list_focused = false;
                 }
             }
-            KeyCode::Char('f') if self.show_list => {
-                self.list_focused = !self.list_focused;
-                if self.list_focused && self.current().is_none() {
-                    self.step_list(false);
-                }
+            KeyCode::Char('f') if self.show_list => self.list_focused = !self.list_focused,
+            KeyCode::Tab => self.navigate(key.modifiers.contains(KeyModifiers::SHIFT)),
+            KeyCode::BackTab | KeyCode::Up | KeyCode::Left | KeyCode::Char('k' | 'h') => {
+                self.navigate(true);
             }
-            KeyCode::Tab | KeyCode::BackTab => {
-                let backward =
-                    key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT);
-                if self.list_focused {
-                    self.step_list(backward);
-                } else {
-                    self.step_snapshot(backward);
-                }
-            }
-            KeyCode::Up | KeyCode::Char('k') if self.list_focused => self.step_list(true),
-            KeyCode::Down | KeyCode::Char('j') if self.list_focused => self.step_list(false),
+            KeyCode::Down | KeyCode::Right | KeyCode::Char('j' | 'l') => self.navigate(false),
             KeyCode::Char('y') | KeyCode::Enter if key.kind == KeyEventKind::Press => {
                 if self.current().is_none() {
-                    return Action::Notice("Move to a reference first.".into());
+                    return Action::Notice("No references in the snapshot.".into());
                 }
                 if key.code == KeyCode::Char('y') {
                     return self.copy_current(io::stdout().lock());
                 }
                 return self.open_current();
             }
-            _ => self.move_cursor(key.code, size),
+            _ => {}
         }
         Action::None
     }
@@ -264,50 +263,28 @@ impl References {
             }
         } else if action == mouse::Action::Click && self.snapshot_area.contains(at) {
             self.list_focused = false;
-            let x = at.x - self.snapshot_area.x;
-            let y = at.y - self.snapshot_area.y;
-            if self
-                .current()
-                .is_some_and(|reference| reference.y == y && reference.columns.contains(&x))
-            {
-                return self.open_current();
+            let at = Position::new(at.x - self.snapshot_area.x, at.y - self.snapshot_area.y);
+            if let Some(index) = self.reference_at(at) {
+                if self.selected == Some(index) {
+                    return self.open_current();
+                }
+                self.jump_to(index);
             }
-            self.cursor = Position::new(x, y);
-            if let Some(reference) = self.current() {
-                self.cursor.x = reference.columns.start;
-            }
-            self.sync_list();
         }
         Action::None
     }
 
-    fn move_cursor(&mut self, key: KeyCode, (width, height): (u16, u16)) {
-        if self.list_focused {
-            return;
-        }
-        match key {
-            KeyCode::Left | KeyCode::Char('h') => self.cursor.x = self.cursor.x.saturating_sub(1),
-            KeyCode::Right | KeyCode::Char('l') => {
-                self.cursor.x = self.cursor.x.saturating_add(1).min(width - 1)
-            }
-            KeyCode::Up | KeyCode::Char('k') => self.cursor.y = self.cursor.y.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.cursor.y = self.cursor.y.saturating_add(1).min(height - 1)
-            }
-            _ => return,
-        }
-        self.sync_list();
+    fn reference_at(&self, at: Position) -> Option<usize> {
+        let index = self
+            .occurrences
+            .partition_point(|reference| (reference.y, reference.columns.start) <= (at.y, at.x))
+            .checked_sub(1)?;
+        let reference = &self.occurrences[index];
+        (reference.y == at.y && reference.columns.contains(&at.x)).then_some(index)
     }
 
     fn current(&self) -> Option<&Reference> {
-        let index = self.occurrences.partition_point(|reference| {
-            (reference.y, reference.columns.start) <= (self.cursor.y, self.cursor.x)
-        });
-        index.checked_sub(1).and_then(|i| {
-            let reference = &self.occurrences[i];
-            (reference.y == self.cursor.y && reference.columns.contains(&self.cursor.x))
-                .then_some(reference)
-        })
+        self.selected.and_then(|index| self.occurrences.get(index))
     }
 
     fn sync_list(&mut self) {
@@ -329,28 +306,21 @@ impl References {
     }
 
     fn jump_to(&mut self, index: usize) {
-        let reference = &self.occurrences[index];
-        self.cursor = Position::new(reference.columns.start, reference.y);
+        self.selected = Some(index);
         self.sync_list();
     }
 
-    fn step_snapshot(&mut self, backward: bool) {
-        let len = self.occurrences.len();
-        if len == 0 {
-            return;
-        }
-        let index = self.occurrences.partition_point(|reference| {
-            if backward {
-                (reference.y, reference.columns.end - 1) < (self.cursor.y, self.cursor.x)
+    fn navigate(&mut self, backward: bool) {
+        if self.list_focused {
+            self.step_list(backward);
+        } else if let Some(index) = self.selected {
+            let len = self.occurrences.len();
+            self.jump_to(if backward {
+                index.checked_sub(1).unwrap_or(len - 1)
             } else {
-                (reference.y, reference.columns.start) <= (self.cursor.y, self.cursor.x)
-            }
-        });
-        self.jump_to(if backward {
-            index.checked_sub(1).unwrap_or(len - 1)
-        } else {
-            index % len
-        });
+                (index + 1) % len
+            });
+        }
     }
 
     fn step_list(&mut self, backward: bool) {
@@ -464,10 +434,6 @@ impl References {
                         .bg(background)
                         .remove_modifier(Modifier::DIM | Modifier::REVERSED | Modifier::HIDDEN)
                         .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-                } else if self.cursor.y == y && (x..x + size).contains(&self.cursor.x) {
-                    original
-                        .bg(theme::SELECTED)
-                        .remove_modifier(Modifier::REVERSED)
                 } else {
                     dim_style(original)
                 };
@@ -796,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    fn spotlight_preserves_full_brightness_for_references_and_the_cursor() {
+    fn spotlight_dims_plain_text_and_highlights_the_selected_reference() {
         let capture = PaneCapture {
             context: SessionContext::default(),
             snapshot: parse_frame(
@@ -806,16 +772,16 @@ mod tests {
             )
             .unwrap(),
         };
-        let mut view = References::new(&capture);
-        view.cursor = Position::ORIGIN;
+        let view = References::new(&capture);
         let mut terminal = Terminal::new(TestBackend::new(60, 3)).unwrap();
         terminal
             .draw(|frame| view.draw_snapshot(frame, frame.area(), &capture.snapshot))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(0, 0)].fg, Color::Rgb(246, 227, 218));
-        assert_eq!(buffer[(0, 0)].bg, theme::SELECTED);
-        assert!(!buffer[(0, 0)].modifier.contains(Modifier::DIM));
+        assert_eq!(buffer[(0, 0)].fg, Color::Rgb(114, 107, 110));
+        assert_eq!(buffer[(0, 0)].bg, Color::Rgb(66, 65, 70));
+        assert!(buffer[(0, 0)].modifier.contains(Modifier::DIM));
+        assert_eq!(buffer[(3, 0)].bg, theme::SELECTED);
         assert_eq!(buffer[(1, 0)].fg, Color::Rgb(114, 107, 110));
         assert_eq!(buffer[(1, 0)].bg, Color::Rgb(66, 65, 70));
         assert_eq!(buffer[(1, 0)].modifier, Modifier::DIM);
@@ -1042,7 +1008,7 @@ mod tests {
         view.browser_access = BrowserAccess::Ssh;
         let key = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         assert!(matches!(
-            view.handle_key(key, capture.snapshot.size()),
+            view.handle_key(key),
             Action::Notice(message) if message == "Opening URLs is disabled over SSH (press y to copy)."
         ));
         let mut terminal = Terminal::new(TestBackend::new(50, 10)).unwrap();
@@ -1186,6 +1152,77 @@ mod tests {
     }
 
     #[test]
+    fn all_snapshot_navigation_keys_cycle_through_references() {
+        let capture = PaneCapture {
+            context: SessionContext::default(),
+            snapshot: parse_frame(60, 5, "    https://first.test\r\n\r\n  https://second.test")
+                .unwrap(),
+        };
+        let mut view = References::new(&capture);
+        let first = Position::new(4, 0);
+        let second = Position::new(2, 2);
+        for code in [
+            KeyCode::Tab,
+            KeyCode::Char('j'),
+            KeyCode::Down,
+            KeyCode::Char('l'),
+            KeyCode::Right,
+        ] {
+            for expected in [second, first] {
+                view.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+                assert_eq!(view.cursor(), Some(expected));
+                assert!(view.list.selected().is_some());
+            }
+        }
+        for key in [
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+        ] {
+            for expected in [second, first] {
+                view.handle_key(key);
+                assert_eq!(view.cursor(), Some(expected));
+                assert!(view.list.selected().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn snapshot_without_references_has_no_cursor_or_selection() {
+        let capture = PaneCapture {
+            context: SessionContext::default(),
+            snapshot: parse_frame(50, 10, "ordinary output").unwrap(),
+        };
+        let mut view = References::new(&capture);
+        let mut terminal = Terminal::new(TestBackend::new(50, 10)).unwrap();
+        terminal
+            .draw(|frame| view.draw(frame, frame.area(), &capture, 9))
+            .unwrap();
+        view.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        view.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert!(matches!(
+            view.mouse(mouse::Action::Click, Position::new(7, 2)),
+            Action::None
+        ));
+        assert_eq!(view.cursor(), None);
+        assert_eq!(view.list.selected(), None);
+        terminal
+            .draw(|frame| view.draw(frame, frame.area(), &capture, 9))
+            .unwrap();
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .all(|cell| cell.bg != theme::SELECTED)
+        );
+    }
+
+    #[test]
     fn keeps_duplicate_occurrences_navigable_and_syncs_unique_list_entries() {
         let snapshot = parse_frame(
             80,
@@ -1198,38 +1235,37 @@ mod tests {
             snapshot,
         };
         let mut view = References::new(&capture);
-        let size = capture.snapshot.size();
         assert_eq!(view.occurrences.len(), 4);
         assert_eq!(view.entries.len(), 3);
         assert_eq!(view.list.selected(), Some(2));
 
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-        view.handle_key(key(KeyCode::Tab), size);
+        view.handle_key(key(KeyCode::Tab));
         assert_eq!(
             view.current()
                 .map(|reference| reference.target.to_string())
                 .as_deref(),
             Some("https://a.example")
         );
-        view.handle_key(key(KeyCode::Tab), size);
-        assert_eq!(view.cursor.x, 36);
+        view.handle_key(key(KeyCode::Tab));
+        assert_eq!(view.cursor().unwrap().x, 36);
         assert_eq!(view.list.selected(), Some(2));
-        view.handle_key(key(KeyCode::BackTab), size);
-        assert_eq!(view.cursor.x, 18);
+        view.handle_key(key(KeyCode::BackTab));
+        assert_eq!(view.cursor().unwrap().x, 18);
 
-        view.handle_key(key(KeyCode::Char('v')), size);
-        view.handle_key(key(KeyCode::Char('f')), size);
-        view.handle_key(key(KeyCode::Down), size);
-        assert_eq!(view.cursor.x, 0);
-        view.handle_key(key(KeyCode::Down), size);
+        view.handle_key(key(KeyCode::Char('v')));
+        view.handle_key(key(KeyCode::Char('f')));
+        view.handle_key(key(KeyCode::Down));
+        assert_eq!(view.cursor().unwrap().x, 0);
+        view.handle_key(key(KeyCode::Down));
         assert_eq!(
             view.current()
                 .map(|reference| reference.target.to_string())
                 .as_deref(),
             Some("./file.rs:2")
         );
-        view.handle_key(key(KeyCode::Char('v')), size);
-        view.handle_key(key(KeyCode::Right), size);
-        assert_eq!(view.cursor.x, 55);
+        view.handle_key(key(KeyCode::Char('v')));
+        view.handle_key(key(KeyCode::Right));
+        assert_eq!(view.cursor().unwrap().x, 0);
     }
 }
