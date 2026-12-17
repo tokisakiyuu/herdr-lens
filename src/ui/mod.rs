@@ -25,6 +25,7 @@ use ratatui::{
 };
 
 use serde::{Deserialize, Serialize};
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::{Overlay, PaneCapture, refs::FileLocation, snapshot};
@@ -554,14 +555,12 @@ impl App {
     }
 
     fn tab_spans(&self, width: u16) -> Vec<Span<'static>> {
-        let labels = if width >= theme::NARROW_WIDTH {
-            [" 1 Refs ", " 2 Git ", " 3 Files "]
-        } else if width >= 24 {
-            [" 1R ", " 2G ", " 3F "]
-        } else if width >= 15 {
-            ["1R", "2G", "3F"]
-        } else {
-            ["1", "2", "3"]
+        let labels = match width {
+            24.. => [" 1 Refs ", " 2 Git ", " 3 Files "],
+            20.. => ["1 Refs ", "2 Git ", "3 Files"],
+            12.. => [" 1R ", " 2G ", " 3F "],
+            6.. => ["1R", "2G", "3F"],
+            _ => ["1", "2", "3"],
         };
         [Tab::Refs, Tab::Git, Tab::Files]
             .into_iter()
@@ -578,7 +577,6 @@ impl App {
     }
 
     fn draw_hud(&mut self, frame: &mut Frame, area: Rect, y: u16) {
-        let mut spans = self.tab_spans(area.width);
         let mut keys = TAB_KEYS.to_vec();
         let (space, help) = if area.width < 15 {
             ("Space", "?")
@@ -587,18 +585,19 @@ impl App {
         };
         let space = Span::styled(space, Style::new().fg(theme::BLUE).bold());
         let help = Span::styled(help, Style::new().fg(theme::BLUE).bold());
-        let reserved = spans.iter().map(Span::width).sum::<usize>() + space.width() + help.width();
-        if let Some(count) = self
+        let available = usize::from(area.width).saturating_sub(space.width() + help.width());
+        let review = self
             .files
             .as_ref()
             .map(Files::queued_count)
             .filter(|&count| count > 0)
-        {
-            let review = review_badge(count, area.width < theme::NARROW_WIDTH);
-            if reserved + review.width() <= usize::from(area.width) {
-                spans.push(review);
-                keys.push(Some(KeyCode::Char('S')));
-            }
+            .map(|count| review_badge(count, area.width < theme::NARROW_WIDTH))
+            .filter(|badge| badge.width() + 12 <= available);
+        let tab_width = available - review.as_ref().map_or(0, Span::width);
+        let mut spans = self.tab_spans(tab_width as u16);
+        if let Some(review) = review {
+            spans.push(review);
+            keys.push(Some(KeyCode::Char('S')));
         }
         spans.extend([space, help]);
         keys.extend([Some(KeyCode::Char(' ')), Some(KeyCode::Char('?'))]);
@@ -651,11 +650,29 @@ impl App {
         theme::paint(frame, header, theme::BAR);
         let mut spans = self.tab_spans(header.width);
         if let Some(branch) = &self.overlay.capture.context.git_branch {
-            let label = Span::raw(format!(" · {}", display_text(branch)));
-            if spans.iter().map(Span::width).sum::<usize>() + label.width()
-                <= usize::from(header.width)
-            {
-                spans.push(label);
+            let prefix = " · ";
+            let width = usize::from(header.width)
+                .saturating_sub(spans.iter().map(Span::width).sum::<usize>() + prefix.width());
+            if width >= 2 && !branch.is_empty() {
+                let branch = display_text(branch);
+                let branch = if branch.width() > width {
+                    let mut left = width - 1;
+                    let head: String = branch
+                        .graphemes(true)
+                        .take_while(|glyph| {
+                            if let Some(remaining) = left.checked_sub(glyph.width()) {
+                                left = remaining;
+                                true
+                            } else {
+                                false
+                            }
+                        })
+                        .collect();
+                    format!("{head}…")
+                } else {
+                    branch
+                };
+                spans.push(Span::raw(format!("{prefix}{branch}")));
             }
         }
         let line = Line::from(spans);
@@ -1894,6 +1911,54 @@ mod tests {
     }
 
     #[test]
+    fn tab_labels_use_the_available_columns_in_the_header_and_hud() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("demo.rs"), "text").unwrap();
+        let mut app = refs_app("", root.path());
+        let labels = |app: &App, width| {
+            app.tab_spans(width)
+                .into_iter()
+                .map(|span| span.content.into_owned())
+                .collect::<String>()
+        };
+        assert_eq!(labels(&app, 24), " 1 Refs  2 Git  3 Files ");
+        assert_eq!(labels(&app, 23), "1 Refs 2 Git 3 Files");
+        assert_eq!(labels(&app, 20), "1 Refs 2 Git 3 Files");
+        assert_eq!(labels(&app, 19), " 1R  2G  3F ");
+
+        let mut terminal = Terminal::new(TestBackend::new(24, 16)).unwrap();
+        terminal
+            .draw(|frame| {
+                app.draw(frame);
+            })
+            .unwrap();
+        let hud: String = terminal.backend().buffer().content()[24 * 15..]
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(hud.trim(), "1R  2G  3F  Space ?");
+        click(&mut app, Position::new(hud.find("3F").unwrap() as u16, 15));
+        press(&mut app, KeyCode::Char('a'));
+        terminal
+            .draw(|frame| {
+                app.draw(frame);
+            })
+            .unwrap();
+        let header: String = terminal.backend().buffer().content()[..24]
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(header, " 1 Refs  2 Git  3 Files ");
+        press(&mut app, KeyCode::Char('1'));
+        let mut terminal = phone();
+        let hud = phone_draw(&mut app, &mut terminal);
+        assert_eq!(
+            hud.lines().last().unwrap().trim(),
+            "1 Refs  2 Git  3 Files  Review 1  Space ?"
+        );
+    }
+
+    #[test]
     fn narrow_chrome_keeps_touch_targets_and_modals_inside_the_viewport() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("demo.rs"), "text").unwrap();
@@ -1906,17 +1971,21 @@ mod tests {
         let mut terminal = phone();
         let hud = phone_draw(&mut app, &mut terminal);
         let hud = hud.lines().last().unwrap();
-        assert_eq!(hud.trim(), "1R  2G  3F  Space ?");
-        click(&mut app, Position::new(hud.find("3F").unwrap() as u16, 31));
+        assert_eq!(hud.trim(), "1 Refs  2 Git  3 Files  Space ?");
+        click(
+            &mut app,
+            Position::new(hud.find("3 Files").unwrap() as u16, 31),
+        );
         assert_eq!(app.tab, Tab::Files);
         press(&mut app, KeyCode::Char('a'));
         let screen = phone_draw(&mut app, &mut terminal);
         let header = screen.lines().next().unwrap();
-        assert_eq!(header.trim_end(), " 1R  2G  3F");
-        click(&mut app, Position::new(5, 0));
+        assert!(header.starts_with(" 1 Refs  2 Git  3 Files  · a-very-long-git-branch"));
+        assert!(header.ends_with('…'));
+        click(&mut app, Position::new(9, 0));
         assert_eq!(app.tab, Tab::Git);
         phone_draw(&mut app, &mut terminal);
-        click(&mut app, Position::new(9, 0));
+        click(&mut app, Position::new(16, 0));
         assert_eq!(app.tab, Tab::Files);
         phone_draw(&mut app, &mut terminal);
         assert!(
