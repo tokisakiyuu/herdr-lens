@@ -19,11 +19,13 @@
 
 ## Installation
 
-On the Herdr host, install with Herdr **0.9.5 or newer** on Linux or macOS. Put Rust and Cargo on that host's `PATH` so Herdr can run the plugin's `[[build]]` step. The Git view uses the host's `git` executable. [Herdr plugin installation docs](https://herdr.dev/tui/docs/plugins/#install-and-link)
+Install on a Linux or macOS host running Herdr **0.9.5 or newer**. The installer downloads the prebuilt executable for your host and verifies its SHA-256 checksum. A successful download requires no Rust toolchain. [Herdr plugin installation docs](https://herdr.dev/tui/docs/plugins/#install-and-link)
 
 ```sh
 herdr plugin install tokisakiyuu/herdr-lens
 ```
+
+Prebuilt binaries are available for Apple Silicon, Intel Macs, and x86-64 or ARM64 Linux once that version is released. The installer uses `curl` or `wget` and `sha256sum` or `shasum`. If the archive is unavailable or fails verification, installation falls back to a local Cargo build. Set `HERDR_LENS_BUILD_FROM_SOURCE=1` when running the install command to build from source directly. Source builds need Rust and Cargo on the host's `PATH`, and the Git view uses the host's `git` executable.
 
 Add this binding to `~/.config/herdr/config.toml`. Set `pane_outer_borders = false` under your existing `[ui]` section, if present, to remove the outer pane frame for a seamless Refs overlay. [Herdr configuration docs](https://herdr.dev/tui/docs/configuration/#ui-and-sidebar)
 
@@ -63,6 +65,10 @@ cargo build --release --locked
 herdr plugin link "$PWD"
 herdr plugin action invoke herdr-lens.open
 ```
+
+### Publishing a release
+
+Update the version in `Cargo.toml` and `herdr-plugin.toml`, refresh the project version in `Cargo.lock` with `cargo check`, then commit those changes. Tag the commit with the matching version (for example, `git tag v0.1.0`) and push the tag (`git push origin v0.1.0`). The Release workflow checks the version, runs CI, and uploads all four archives plus `SHA256SUMS.txt`. A manual run uses the version in `Cargo.toml` at the selected ref.
 
 ## Usage & Keybindings
 

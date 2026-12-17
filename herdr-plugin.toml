@@ -6,7 +6,7 @@ description = "Agent harness companion: Git diff, syntax-highlighted code & Kitt
 platforms = ["linux", "macos"]
 
 [[build]]
-command = ["cargo", "build", "--release", "--locked"]
+command = ["sh", "scripts/build.sh"]
 
 [[actions]]
 id = "open"

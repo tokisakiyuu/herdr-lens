@@ -1,0 +1,166 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Check release version and tag
+        id: version
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import tomllib
+
+          with open("Cargo.toml", "rb") as file:
+              version = tomllib.load(file)["package"]["version"]
+          with open("herdr-plugin.toml", "rb") as file:
+              plugin_version = tomllib.load(file)["version"]
+
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version):
+              raise SystemExit(f"Invalid release version {version!r}")
+          if plugin_version != version:
+              raise SystemExit(f"Cargo version {version} differs from plugin version {plugin_version}")
+
+          tag = f"v{version}"
+          if os.environ["GITHUB_EVENT_NAME"] == "push" and os.environ["GITHUB_REF"] != f"refs/tags/{tag}":
+              raise SystemExit(f"{os.environ['GITHUB_REF']} does not match {tag}")
+
+          commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          tag_ref = f"refs/tags/{tag}"
+          existing = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{tag_ref}^{{commit}}"],
+                                    capture_output=True, text=True, check=False)
+          if existing.returncode == 0 and existing.stdout.strip() != commit:
+              raise SystemExit(f"{tag} already points to a different commit")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"tag={tag}", f"commit={commit}", sep="\n", file=output)
+          PY
+      - run: cargo +stable fmt --check
+      - run: cargo +stable clippy --all-targets --locked -- -D warnings
+      - run: cargo +stable test --locked
+      - name: Test the installer
+        run: |
+          sh -n scripts/build.sh
+          sh scripts/test-build.sh
+
+  build:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macos-14 was retired. Cross-compile the Intel binary on the Arm runner.
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-unknown-linux-musl, runner: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+      - name: Install Rust and target
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add --toolchain stable "$TARGET"
+      - name: Install the native musl linker
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc' >> "$GITHUB_ENV"
+          echo 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc' >> "$GITHUB_ENV"
+      - name: Build
+        run: cargo +stable build --release --locked --target "$TARGET"
+      - name: Verify Linux static linkage
+        if: runner.os == 'Linux'
+        run: |
+          binary="target/$TARGET/release/herdr-lens"
+          headers=$(readelf -l "$binary")
+          dynamic=$(readelf -d "$binary")
+          if grep -q 'INTERP' <<< "$headers" || grep -q '(NEEDED)' <<< "$dynamic"; then
+            echo "Expected a static musl executable" >&2
+            exit 1
+          fi
+        shell: bash
+      - name: Pack release archive
+        run: |
+          mkdir -p staging dist
+          install -m 755 "target/$TARGET/release/herdr-lens" staging/herdr-lens
+          cp LICENSE README.md staging/
+          tar -czf "dist/herdr-lens-$TAG-$TARGET.tar.gz" -C staging herdr-lens LICENSE README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ needs.check.outputs.tag }}
+      cancel-in-progress: false
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+      COMMIT: ${{ needs.check.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binary-*
+          path: dist
+          merge-multiple: true
+      - name: Generate checksums for all four targets
+        working-directory: dist
+        run: |
+          sha256sum \
+            "herdr-lens-$TAG-aarch64-apple-darwin.tar.gz" \
+            "herdr-lens-$TAG-x86_64-apple-darwin.tar.gz" \
+            "herdr-lens-$TAG-aarch64-unknown-linux-musl.tar.gz" \
+            "herdr-lens-$TAG-x86_64-unknown-linux-musl.tar.gz" > SHA256SUMS.txt
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Recheck after the matrix in case another run created the tag meanwhile.
+          if tagged_commit=$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}") &&
+            [ "$tagged_commit" != "$COMMIT" ]; then
+            echo "$TAG already points to a different commit" >&2
+            exit 1
+          fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" dist/*.tar.gz dist/SHA256SUMS.txt \
+              --target "$COMMIT" --title "$TAG" --generate-notes
+          fi
