@@ -465,6 +465,12 @@ impl GitView {
     }
 
     pub fn status_line(&self, width: usize) -> String {
+        if self
+            .selected_row()
+            .is_none_or(|row| row.group() != Group::Commit)
+        {
+            return String::new();
+        }
         let Some(commit) = &self.commit else {
             return String::new();
         };

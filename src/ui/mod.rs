@@ -1181,7 +1181,8 @@ mod tests {
         press(&mut empty, KeyCode::Char('2'));
         assert_eq!(screen(&mut empty).lines().last().unwrap().trim(), "?");
 
-        run(&["add", "code.rs"]);
+        fs::write(root.path().join("work.rs"), "before\n").unwrap();
+        run(&["add", "code.rs", "work.rs"]);
         run(&[
             "-c",
             "user.name=Rimuru",
@@ -1193,9 +1194,20 @@ mod tests {
             "-qm",
             subject,
         ]);
+        fs::write(root.path().join("code.rs"), "fn staged() {}\n").unwrap();
+        run(&["add", "code.rs"]);
+        fs::write(root.path().join("work.rs"), "modified\n").unwrap();
+        fs::write(root.path().join("scratch.rs"), "untracked\n").unwrap();
         let mut app = make_app();
-        for key in ['3', 'a', '2'] {
+        for key in ['3', 'a', '2', 'k'] {
             press(&mut app, KeyCode::Char(key));
+        }
+        for _ in 0..6 {
+            assert_eq!(
+                screen(&mut app).lines().last().unwrap().trim(),
+                "Review 1  ?"
+            );
+            press(&mut app, KeyCode::Down);
         }
         let wide = screen(&mut app);
         let footer = wide.lines().last().unwrap();
@@ -1204,12 +1216,34 @@ mod tests {
         assert!(!footer.contains("code.rs") && !footer.contains(" changes"));
         assert!(wide.lines().filter(|line| line.contains(subject)).count() == 1);
 
+        press(&mut app, KeyCode::Right);
+        let file = screen(&mut app);
+        assert!(
+            file.lines()
+                .last()
+                .unwrap()
+                .starts_with(&format!(" {subject}"))
+        );
+        press(&mut app, KeyCode::Char('e'));
+        let expanded = screen(&mut app);
+        assert!(!expanded.contains("▾ Commit"));
+        assert!(
+            expanded
+                .lines()
+                .last()
+                .unwrap()
+                .starts_with(&format!(" {subject}"))
+        );
+
         let mut narrow = phone();
         let narrow_screen = phone_draw(&mut app, &mut narrow);
         let footer = narrow_screen.lines().last().unwrap();
         assert!(footer.starts_with(" Describe the complete commit"));
         assert!(footer.contains('…') && footer.ends_with(" Review 1  ? "));
 
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Up);
         app.status = Some("Refreshed source pane.".into());
         let feedback = phone_draw(&mut app, &mut narrow);
         let footer = feedback.lines().last().unwrap();
