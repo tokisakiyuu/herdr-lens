@@ -285,7 +285,7 @@ impl Menu {
             height: 1,
             ..self.area
         };
-        theme::paint(frame, band, theme::BAR);
+        theme::paint(frame, band, theme::MODAL_BAR);
         let inner = theme::inset(self.area, 1, 0);
         let page = usize::from(height - 1);
         self.max_offset = rows.len().saturating_sub(page);

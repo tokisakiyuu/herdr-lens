@@ -14,7 +14,9 @@ pub const NARROW_WIDTH: u16 = 76;
 
 pub const BASE: Color = Color::Rgb(0x1a, 0x1b, 0x26);
 pub const PANEL: Color = Color::Rgb(0x1f, 0x23, 0x35);
-pub const MODAL: Color = Color::Rgb(0x29, 0x2e, 0x42);
+pub const MODAL: Color = Color::Rgb(0x32, 0x38, 0x52);
+pub const MODAL_BAR: Color = Color::Rgb(0x3b, 0x42, 0x61);
+pub const MODAL_MUTED: Color = Color::Rgb(0x9f, 0xa9, 0xcd);
 pub const BAR: Color = Color::Rgb(0x24, 0x28, 0x3b);
 pub const LINE_CURSOR: Color = Color::Rgb(54, 65, 102);
 pub const LINE_SELECTION: Color = Color::Rgb(38, 51, 86);

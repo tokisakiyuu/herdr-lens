@@ -74,7 +74,7 @@ impl ReviewList {
             Constraint::Length(footer_height.min(self.area.height.saturating_sub(3))),
         ])
         .areas(self.area);
-        theme::paint(frame, header, theme::BAR);
+        theme::paint(frame, header, theme::MODAL_BAR);
         frame.render_widget(
             Line::styled(
                 format!("Review queue ({})", items.len()),
@@ -123,7 +123,7 @@ impl ReviewList {
             );
             if area.height == 2 {
                 let (text, color) = item.comment.map_or_else(
-                    || ("citation".into(), theme::MUTED),
+                    || ("citation".into(), theme::MODAL_MUTED),
                     |comment| (display_text(comment), theme::TEXT),
                 );
                 let summary = theme::wrap_text(text.trim(), usize::from(area.width), 1);
@@ -140,7 +140,10 @@ impl ReviewList {
         }
         if items.is_empty() {
             frame.render_widget(
-                Line::styled("Nothing queued for review.", Style::new().fg(theme::MUTED)),
+                Line::styled(
+                    "Nothing queued for review.",
+                    Style::new().fg(theme::MODAL_MUTED),
+                ),
                 self.body,
             );
         }
@@ -207,7 +210,10 @@ mod tests {
         let y = queue.body.y + (last_visible * 2) as u16;
         let hit = Position::new(queue.body.x, y);
         assert_eq!(queue.item_at(hit), Some(9));
-        assert_eq!(terminal.backend().buffer()[hit].fg, theme::AMBER);
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(queue.area.x, queue.area.y)].bg, theme::MODAL_BAR);
+        assert_eq!(buffer[hit].fg, theme::AMBER);
+        assert_eq!(buffer[(hit.x, hit.y + 1)].fg, theme::MODAL_MUTED);
         assert_eq!(
             queue.item_at(Position::new(queue.body.x, queue.body.bottom())),
             None

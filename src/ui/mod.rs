@@ -1342,7 +1342,7 @@ mod tests {
             let area = app.menu.as_ref().unwrap().area;
             assert_eq!((area.right(), area.bottom()), (99, 19));
             let buffer = terminal.backend().buffer();
-            assert_eq!(buffer[(area.x, area.y)].bg, theme::BAR);
+            assert_eq!(buffer[(area.x, area.y)].bg, theme::MODAL_BAR);
             assert_eq!(buffer[(area.x, area.y + 1)].bg, theme::MODAL);
             assert_eq!(buffer[(area.x, area.y + 1)].symbol(), " ");
             let rendered = screen(&mut app);
