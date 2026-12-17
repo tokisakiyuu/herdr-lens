@@ -279,6 +279,9 @@ impl App {
                 self.apply_reference_action(action);
             }
             Tab::Git => {
+                if action == Click {
+                    self.status = None;
+                }
                 let git = self.git.as_mut().unwrap();
                 if git.mouse(action, at)
                     && let Some((path, location)) = git.file_to_open()

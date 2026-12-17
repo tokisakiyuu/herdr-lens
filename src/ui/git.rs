@@ -1,4 +1,4 @@
-use std::{io, path::PathBuf};
+use std::{collections::BTreeSet, io, path::PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
@@ -14,7 +14,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::{
     context::SessionContext,
     copy_target,
-    git::{self, Change, Content, Diff, DiffLine, Group, LineKind, Stats},
+    git::{self, Change, Commit, Content, Diff, DiffLine, Group, LineKind, Stats},
     refs::FileLocation,
 };
 
@@ -31,10 +31,27 @@ enum Detail {
     Message(String),
 }
 
+#[derive(Clone, Copy)]
+enum ListRow {
+    Header(Group),
+    File(Group, usize),
+}
+
+impl ListRow {
+    fn group(self) -> Group {
+        match self {
+            Self::Header(group) | Self::File(group, _) => group,
+        }
+    }
+}
+
 pub(super) struct GitView {
     root: Option<PathBuf>,
     changes: Vec<Change>,
-    list_rows: Vec<usize>,
+    commit: Option<Commit>,
+    commit_depth: usize,
+    collapsed: BTreeSet<Group>,
+    rows: Vec<ListRow>,
     list: ListState,
     scan_error: Option<String>,
     detail: Option<Detail>,
@@ -44,7 +61,7 @@ pub(super) struct GitView {
     notice: Option<String>,
     list_hit: ListHit,
     detail_area: Rect,
-    display_rows: Vec<Option<usize>>,
+    display_rows: Vec<usize>,
     display_list: ListState,
 }
 
@@ -53,7 +70,10 @@ impl GitView {
         let mut view = Self {
             root: context.git_root.clone(),
             changes: Vec::new(),
-            list_rows: Vec::new(),
+            commit: None,
+            commit_depth: 0,
+            collapsed: BTreeSet::new(),
+            rows: Vec::new(),
             list: ListState::default(),
             scan_error: None,
             detail: None,
@@ -71,50 +91,133 @@ impl GitView {
     }
 
     pub fn refresh(&mut self, context: &SessionContext) {
-        let previous = (self.root == context.git_root)
-            .then(|| {
-                self.selected()
-                    .map(|change| (change.group, change.path.clone()))
-            })
-            .flatten();
-        self.list_hit.follow();
+        let previous = if self.root == context.git_root {
+            self.selection_key()
+        } else {
+            self.collapsed.clear();
+            self.commit_depth = 0;
+            None
+        };
         self.root.clone_from(&context.git_root);
         self.scan_error = None;
         self.notice = None;
-        self.changes = match self.root.as_deref().map(git::changes).transpose() {
-            Ok(changes) => changes.unwrap_or_default(),
-            Err(error) => {
-                self.scan_error = Some(error.to_string());
-                Vec::new()
+        self.commit = None;
+        self.changes.clear();
+        if let Some(root) = &self.root {
+            match git::changes(root) {
+                Ok(changes) => self.changes = changes,
+                Err(error) => self.scan_error = Some(error.to_string()),
             }
-        };
-        let mut group = None;
-        let mut headers = 0;
-        self.list_rows = self
-            .changes
-            .iter()
-            .enumerate()
-            .map(|(index, change)| {
-                if group != Some(change.group) {
-                    headers += 1;
-                    group = Some(change.group);
+            let mut commit = git::commit(root, self.commit_depth);
+            if matches!(commit, Ok(None)) && self.commit_depth != 0 {
+                self.commit_depth = 0;
+                commit = git::commit(root, 0);
+            }
+            match commit {
+                Ok(commit) => self.commit = commit,
+                Err(error) if self.scan_error.is_none() => {
+                    self.scan_error = Some(error.to_string())
                 }
-                index + headers
-            })
-            .collect();
+                Err(_) => {}
+            }
+        }
+        self.rebuild_list(previous);
+    }
+
+    fn group_changes(&self, group: Group) -> &[Change] {
+        if group == Group::Commit {
+            return self.commit.as_ref().map_or(&[], |commit| &commit.changes);
+        }
+        let start = self.changes.partition_point(|change| change.group < group);
+        let end = self.changes.partition_point(|change| change.group <= group);
+        &self.changes[start..end]
+    }
+
+    fn selected_row(&self) -> Option<ListRow> {
+        self.rows.get(self.list.selected()?).copied()
+    }
+
+    fn selection_key(&self) -> Option<(Group, Option<PathBuf>)> {
+        Some((
+            self.selected_row()?.group(),
+            self.selected().map(|change| change.path.clone()),
+        ))
+    }
+
+    fn rebuild_list(&mut self, previous: Option<(Group, Option<PathBuf>)>) {
+        let mut rows = Vec::new();
+        for group in Group::ALL {
+            let count = self.group_changes(group).len();
+            if count > 0 || (group == Group::Commit && self.commit.is_some()) {
+                rows.push(ListRow::Header(group));
+                if !self.collapsed.contains(&group) {
+                    rows.extend((0..count).map(|index| ListRow::File(group, index)));
+                }
+            }
+        }
+        self.rows = rows;
         let selected = previous
             .and_then(|(group, path)| {
-                self.changes
+                let header = self
+                    .rows
                     .iter()
-                    .position(|change| (change.group, &change.path) == (group, &path))
+                    .position(|row| matches!(row, ListRow::Header(current) if *current == group))?;
+                let Some(path) = path.filter(|_| !self.collapsed.contains(&group)) else {
+                    return Some(header);
+                };
+                let changes = self.group_changes(group);
+                Some(
+                    changes
+                        .iter()
+                        .position(|change| change.path == path)
+                        .map_or(header + usize::from(!changes.is_empty()), |index| {
+                            header + 1 + index
+                        }),
+                )
             })
-            .or_else(|| (!self.changes.is_empty()).then_some(0));
-        self.list
-            .select(selected.map(|index| self.list_rows[index]));
-        if selected.is_none() {
+            .or_else(|| {
+                self.rows
+                    .iter()
+                    .position(|row| matches!(row, ListRow::File(..)))
+            })
+            .or_else(|| (!self.rows.is_empty()).then_some(0));
+        self.list_hit.follow();
+        self.list.select(selected);
+        self.load_detail();
+        if self.detail.is_none() {
             self.fullscreen = false;
         }
-        self.load_detail();
+    }
+
+    fn fold_group(&mut self, group: Group, collapse: bool) {
+        if collapse {
+            self.collapsed.insert(group);
+        } else {
+            self.collapsed.remove(&group);
+        }
+        self.rebuild_list(Some((group, None)));
+    }
+
+    fn switch_commit(&mut self, older: bool) {
+        let Some(root) = &self.root else { return };
+        let depth = if older {
+            self.commit_depth + 1
+        } else if let Some(depth) = self.commit_depth.checked_sub(1) {
+            depth
+        } else {
+            self.notice = Some("Already at HEAD.".into());
+            return;
+        };
+        match git::commit(root, depth) {
+            Ok(Some(commit)) => {
+                let previous = self.selection_key();
+                self.commit = Some(commit);
+                self.commit_depth = depth;
+                self.rebuild_list(previous);
+            }
+            Ok(None) => self.notice = Some("No older commit in the available history.".into()),
+            Err(error) => self.notice = Some(format!("Could not load commit: {error}")),
+        }
     }
 
     pub fn leave(&mut self) {
@@ -123,14 +226,11 @@ impl GitView {
         self.notice = None;
     }
 
-    fn selected_index(&self) -> Option<usize> {
-        self.list
-            .selected()
-            .and_then(|row| self.list_rows.binary_search(&row).ok())
-    }
-
     fn selected(&self) -> Option<&Change> {
-        self.selected_index().map(|index| &self.changes[index])
+        match self.selected_row()? {
+            ListRow::Header(_) => None,
+            ListRow::File(group, index) => self.group_changes(group).get(index),
+        }
     }
 
     fn full_path(&self) -> Option<PathBuf> {
@@ -143,16 +243,23 @@ impl GitView {
             .root
             .as_deref()
             .zip(self.selected())
-            .map(|(root, change)| match git::content(root, change) {
-                Ok(Content::Patch(diff)) => Detail::Patch(diff),
-                Ok(Content::Image) => {
-                    match Preview::open(&root.join(&change.path), FileLocation::default()) {
-                        Ok(preview) => Detail::Image(preview),
-                        Err(error) => Detail::Message(error.to_string()),
+            .map(|(root, change)| {
+                let result = if change.group == Group::Commit {
+                    self.commit.as_ref().unwrap().content(root, change)
+                } else {
+                    git::content(root, change)
+                };
+                match result {
+                    Ok(Content::Patch(diff)) => Detail::Patch(diff),
+                    Ok(Content::Image) => {
+                        match Preview::open(&root.join(&change.path), FileLocation::default()) {
+                            Ok(preview) => Detail::Image(preview),
+                            Err(error) => Detail::Message(error.to_string()),
+                        }
                     }
+                    Ok(Content::Message(message)) => Detail::Message(message.into()),
+                    Err(error) => Detail::Message(error.to_string()),
                 }
-                Ok(Content::Message(message)) => Detail::Message(message.into()),
-                Err(error) => Detail::Message(error.to_string()),
             });
         if let Some(Detail::Patch(diff)) = &self.detail {
             self.scroll = DiffScroll::new(diff);
@@ -185,14 +292,18 @@ impl GitView {
         if let Some(row) = self.list_hit.row(at) {
             match action {
                 mouse::Action::Click => {
-                    if let Some(Some(row)) = self.display_rows.get(row).copied() {
-                        if self.list.selected() != Some(row) {
-                            self.notice = None;
-                            self.list.select(Some(row));
-                            self.load_detail();
-                        }
-                        if self.narrow && self.detail.is_some() {
-                            self.fullscreen = true;
+                    if let Some(row) = self.display_rows.get(row).copied() {
+                        self.notice = None;
+                        match self.rows[row] {
+                            ListRow::Header(group) => {
+                                self.fold_group(group, !self.collapsed.contains(&group))
+                            }
+                            ListRow::File(..) => {
+                                self.select_row(row);
+                                if self.narrow && self.detail.is_some() {
+                                    self.fullscreen = true;
+                                }
+                            }
                         }
                     }
                 }
@@ -223,6 +334,10 @@ impl GitView {
             super::menu::Context::GitList {
                 selected: self.selected().is_some(),
                 detail: self.detail.is_some(),
+                section: self.selected_row().is_some(),
+                history: self
+                    .selected_row()
+                    .is_some_and(|row| row.group() == Group::Commit),
             }
         }
     }
@@ -231,23 +346,54 @@ impl GitView {
         self.fullscreen && matches!(self.detail, Some(Detail::Patch(_)))
     }
 
-    fn step(&mut self, forward: bool) {
+    fn select_row(&mut self, row: usize) {
         self.list_hit.follow();
-        if let Some(index) = self.selected_index() {
-            let next = if forward {
-                (index + 1).min(self.changes.len() - 1)
-            } else {
-                index.saturating_sub(1)
-            };
-            if next != index {
-                self.list.select(Some(self.list_rows[next]));
-                self.load_detail();
-            }
+        if self.list.selected() != Some(row) {
+            self.list.select(Some(row));
+            self.load_detail();
         }
+    }
+
+    fn step(&mut self, forward: bool) {
+        if let Some(row) = self.list.selected() {
+            let next = if forward {
+                (row + 1).min(self.rows.len() - 1)
+            } else {
+                row.saturating_sub(1)
+            };
+            self.select_row(next);
+        }
+    }
+
+    fn navigate_section(&mut self, code: KeyCode) -> bool {
+        let Some(row) = self.selected_row() else {
+            return false;
+        };
+        let group = row.group();
+        let collapsed = self.collapsed.contains(&group);
+        match code {
+            KeyCode::Left | KeyCode::Char('h') if !collapsed => self.fold_group(group, true),
+            KeyCode::Enter if matches!(row, ListRow::Header(_)) && collapsed => {
+                self.fold_group(group, false)
+            }
+            KeyCode::Right | KeyCode::Char('l') if collapsed => self.fold_group(group, false),
+            KeyCode::Right | KeyCode::Char('l')
+                if matches!(row, ListRow::Header(_)) && !self.group_changes(group).is_empty() =>
+            {
+                self.step(true)
+            }
+            KeyCode::Char('[' | '<') if group == Group::Commit => self.switch_commit(true),
+            KeyCode::Char(']' | '>') if group == Group::Commit => self.switch_commit(false),
+            _ => return false,
+        }
+        true
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
         self.notice = None;
+        if !self.fullscreen && key.kind == KeyEventKind::Press && self.navigate_section(key.code) {
+            return true;
+        }
         match key.code {
             KeyCode::Esc if self.fullscreen => self.leave(),
             KeyCode::Esc => return false,
@@ -285,8 +431,12 @@ impl GitView {
         true
     }
 
-    pub fn file_to_open(&self) -> Option<(PathBuf, FileLocation)> {
+    pub fn file_to_open(&mut self) -> Option<(PathBuf, FileLocation)> {
         let path = self.full_path()?;
+        if self.selected()?.group == Group::Commit && !path.is_file() {
+            self.notice = Some("This file is no longer in the working tree.".into());
+            return None;
+        }
         let row = match &self.detail {
             Some(Detail::Patch(diff)) => self.scroll.target_row(diff),
             _ => None,
@@ -310,7 +460,12 @@ impl GitView {
     pub fn status_line(&self, width: usize) -> String {
         self.selected().map_or_else(String::new, |change| {
             let path = display_text(&change.path.to_string_lossy());
-            let suffix = format!(" · {} changes", self.changes.len());
+            let count = if change.group == Group::Commit {
+                self.group_changes(Group::Commit).len()
+            } else {
+                self.changes.len()
+            };
+            let suffix = format!(" · {count} changes");
             let width = width.saturating_sub(1);
             let budget = width.saturating_sub(suffix.width()).max(width.min(12));
             format!(" {}{suffix}", theme::elide_left(&path, budget))
@@ -318,14 +473,14 @@ impl GitView {
     }
 
     pub fn status(&self) -> Option<&str> {
-        self.notice.as_deref()
+        self.notice.as_deref().or(self.scan_error.as_deref())
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) -> Option<Rect> {
         self.narrow = area.width < theme::NARROW_WIDTH;
         self.list_hit.area = Rect::default();
         self.detail_area = Rect::default();
-        if self.changes.is_empty() {
+        if self.rows.is_empty() {
             let message = if let Some(error) = &self.scan_error {
                 display_text(error)
             } else if self.root.is_none() {
@@ -354,25 +509,33 @@ impl GitView {
 
     fn draw_list(&mut self, frame: &mut Frame, area: Rect) {
         let panel = area;
-        let area = theme::section(frame, panel, "Changes", theme::PANEL);
-        let mut items = Vec::with_capacity(self.changes.len() + 3);
-        let mut group = None;
+        let title = if self.changes.is_empty() && self.scan_error.is_none() {
+            "Changes · Working tree clean"
+        } else {
+            "Changes"
+        };
+        let area = theme::section(frame, panel, title, theme::PANEL);
+        let mut items = Vec::with_capacity(self.rows.len());
         self.display_rows.clear();
         let mut selected_row = None;
-        for (change, &row) in self.changes.iter().zip(&self.list_rows) {
-            if group != Some(change.group) {
-                let title = match change.group {
-                    Group::Staged => "Staged",
-                    Group::Unstaged => "Unstaged",
-                    Group::Untracked => "Untracked",
-                };
-                items.push(ListItem::new(Line::styled(
-                    title,
-                    Style::new().fg(theme::CYAN).bold(),
-                )));
-                self.display_rows.push(None);
-                group = Some(change.group);
+        for (row, entry) in self.rows.iter().copied().enumerate() {
+            let selected = self.list.selected() == Some(row);
+            if selected {
+                selected_row = Some(items.len());
             }
+            let change = match entry {
+                ListRow::Header(group) => {
+                    let title =
+                        self.section_title(group, usize::from(area.width.saturating_sub(2)));
+                    items.push(ListItem::new(Line::styled(
+                        title,
+                        Style::new().fg(theme::CYAN).bold(),
+                    )));
+                    self.display_rows.push(row);
+                    continue;
+                }
+                ListRow::File(group, index) => &self.group_changes(group)[index],
+            };
             let stats = match change.stats {
                 Stats::Lines { added, removed } => vec![
                     Span::styled(format!(" +{added}"), Style::new().fg(theme::GREEN)),
@@ -385,6 +548,7 @@ impl GitView {
                 Group::Staged => theme::GREEN,
                 Group::Unstaged => theme::AMBER,
                 Group::Untracked => theme::CYAN,
+                Group::Commit => theme::BLUE,
             };
             let mut spans = vec![Span::styled(
                 change.badge.to_string(),
@@ -396,10 +560,6 @@ impl GitView {
                 name.push_str(" ← ");
                 name.push_str(&display_text(&original.to_string_lossy()));
             }
-            let selected = self.list.selected() == Some(row);
-            if selected {
-                selected_row = Some(items.len());
-            }
             let wrapped = if self.narrow {
                 let prefix = spans.iter().map(Span::width).sum::<usize>();
                 let width = usize::from(area.width).saturating_sub(prefix + 2).max(1);
@@ -410,7 +570,7 @@ impl GitView {
             let mut lines = wrapped.into_iter();
             spans.push(Span::raw(lines.next().unwrap_or_default()));
             items.push(ListItem::new(Line::from(spans)));
-            self.display_rows.push(Some(row));
+            self.display_rows.push(row);
             for line in lines {
                 let style = if selected {
                     theme::SELECTION
@@ -418,7 +578,7 @@ impl GitView {
                     Style::new()
                 };
                 items.push(ListItem::new(Line::styled(line, style)));
-                self.display_rows.push(Some(row));
+                self.display_rows.push(row);
             }
         }
         let count = items.len();
@@ -436,6 +596,44 @@ impl GitView {
             self.list_hit.area.x = panel.x;
             self.list_hit.area.width = panel.width;
         }
+    }
+
+    fn section_title(&self, group: Group, width: usize) -> String {
+        let collapsed = self.collapsed.contains(&group);
+        let icon = if collapsed { '▸' } else { '▾' };
+        let (title, subject) = match group {
+            Group::Staged => ("Staged".into(), None),
+            Group::Unstaged => ("Unstaged".into(), None),
+            Group::Untracked => ("Untracked".into(), None),
+            Group::Commit => {
+                let commit = self.commit.as_ref().unwrap();
+                (
+                    format!("Commit · {}", commit.short_hash),
+                    Some(&commit.subject),
+                )
+            }
+        };
+        let heading = format!("{icon} {title}");
+        let suffix = if collapsed {
+            let count = format!("({})", self.group_changes(group).len());
+            if width <= count.width() + 1 {
+                return count;
+            }
+            format!(" {count}")
+        } else {
+            String::new()
+        };
+        let remaining = width.saturating_sub(suffix.width());
+        let text = if !collapsed && let Some(subject) = subject {
+            format!("{heading} {}", display_text(subject))
+        } else {
+            heading
+        };
+        let prefix = theme::wrap_text(&text, remaining, 1)
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        format!("{prefix}{suffix}")
     }
 
     fn draw_detail(&mut self, frame: &mut Frame, area: Rect) -> Option<Rect> {
@@ -473,7 +671,11 @@ impl GitView {
                 );
                 None
             }
-            None => None,
+            None => {
+                let body = body(frame);
+                frame.render_widget(Line::raw("Select a file to view its diff."), body);
+                None
+            }
         }
     }
 }
@@ -1056,6 +1258,167 @@ mod tests {
     }
 
     #[test]
+    fn browses_commits_from_headers_and_files_and_keeps_hunks_in_fullscreen() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let file = root.join("code.rs");
+        git(root, &["init", "-q"]);
+        let original: String = (1..=40).map(|line| format!("// old {line}\n")).collect();
+        fs::write(&file, &original).unwrap();
+        fs::write(root.join("gone.rs"), "root only\n").unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "root revision"]);
+        fs::write(
+            &file,
+            original
+                .replace("// old 3\n", "new beginning\n")
+                .replace("// old 35\n", "new ending\n"),
+        )
+        .unwrap();
+        git(root, &["rm", "gone.rs"]);
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "latest revision"]);
+        let mut view = GitView::new(&SessionContext {
+            git_root: Some(root.into()),
+            ..SessionContext::default()
+        });
+        let mut terminal = Terminal::new(TestBackend::new(110, 15)).unwrap();
+        let draw = |terminal: &mut Terminal<TestBackend>, view: &mut GitView| {
+            terminal
+                .draw(|frame| {
+                    view.draw(frame, frame.area());
+                })
+                .unwrap();
+        };
+        draw(&mut terminal, &mut view);
+        assert!(screen(&terminal, "latest revision") && screen(&terminal, "+new beginning"));
+        assert!(matches!(
+            view.menu_context(),
+            super::super::menu::Context::GitList { history: true, .. }
+        ));
+        view.handle_key(key(KeyCode::Char(']')));
+        assert_eq!(view.status(), Some("Already at HEAD."));
+
+        view.handle_key(key(KeyCode::Char('[')));
+        draw(&mut terminal, &mut view);
+        assert!(screen(&terminal, "root revision") && screen(&terminal, "+// old 3"));
+        assert_eq!(view.selected().unwrap().path, PathBuf::from("code.rs"));
+        view.handle_key(key(KeyCode::Char('<')));
+        assert!(view.status().unwrap().contains("No older commit"));
+        view.handle_key(key(KeyCode::Up));
+        assert!(matches!(
+            view.selected_row(),
+            Some(ListRow::Header(Group::Commit))
+        ));
+        assert!(view.detail.is_none());
+        view.handle_key(key(KeyCode::Char('>')));
+        assert_eq!(view.commit_depth, 0);
+        assert!(matches!(
+            view.selected_row(),
+            Some(ListRow::Header(Group::Commit))
+        ));
+        view.handle_key(key(KeyCode::Char('l')));
+        view.handle_key(key(KeyCode::Enter));
+        view.handle_key(key(KeyCode::Char(']')));
+        let Some(Detail::Patch(diff)) = view.detail.as_ref() else {
+            panic!("expected patch")
+        };
+        assert_eq!(view.scroll.cursor, diff.hunks[1].lines.start);
+        assert_eq!(view.commit_depth, 0);
+        let (path, location) = view.file_to_open().unwrap();
+        assert_eq!(path, file);
+        assert_eq!(location.row, Some(32));
+
+        view.handle_key(key(KeyCode::Esc));
+        view.handle_key(key(KeyCode::Down));
+        assert_eq!(view.selected().unwrap().path, PathBuf::from("gone.rs"));
+        assert!(view.file_to_open().is_none());
+        assert!(
+            view.status()
+                .unwrap()
+                .contains("no longer in the working tree")
+        );
+    }
+
+    #[test]
+    fn collapses_all_sections_and_keeps_counts_visible_in_a_narrow_list() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        git(root, &["init", "-q"]);
+        fs::write(root.join("work.rs"), "initial\n").unwrap();
+        git(root, &["add", "."]);
+        git(
+            root,
+            &[
+                "commit",
+                "-qm",
+                "a long subject that cannot fit in this narrow list",
+            ],
+        );
+        fs::write(root.join("work.rs"), "unstaged change\n").unwrap();
+        fs::write(root.join("new.rs"), "staged change\n").unwrap();
+        git(root, &["add", "new.rs"]);
+        fs::write(root.join("free.rs"), "untracked change\n").unwrap();
+        let mut view = GitView::new(&SessionContext {
+            git_root: Some(root.into()),
+            ..SessionContext::default()
+        });
+        let mut terminal = Terminal::new(TestBackend::new(25, 14)).unwrap();
+        for (index, group) in Group::ALL.into_iter().enumerate() {
+            if index != 0 {
+                view.handle_key(key(KeyCode::Down));
+                assert!(
+                    matches!(view.selected_row(), Some(ListRow::Header(current)) if current == group)
+                );
+                view.handle_key(key(KeyCode::Right));
+            }
+            assert!(view.selected().is_some());
+            view.handle_key(key(KeyCode::Char('h')));
+            assert!(
+                matches!(view.selected_row(), Some(ListRow::Header(current)) if current == group)
+            );
+            assert!(view.detail.is_none() && view.picture().is_none());
+        }
+        terminal
+            .draw(|frame| {
+                view.draw(frame, frame.area());
+            })
+            .unwrap();
+        for title in [
+            "▸ Staged (1)",
+            "▸ Unstaged (1)",
+            "▸ Untracked (1)",
+            "▸ Commit ·",
+        ] {
+            assert!(screen(&terminal, title), "{title}");
+        }
+        let commit_row = (0..14)
+            .find(|&y| {
+                (0..25)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("▸ Commit")
+            })
+            .unwrap();
+        let rendered: String = (0..25)
+            .map(|x| terminal.backend().buffer()[(x, commit_row)].symbol())
+            .collect();
+        assert!(rendered.trim_end().ends_with("(1)"), "{rendered}");
+        view.mouse(mouse::Action::Click, Position::new(24, commit_row));
+        assert!(!view.collapsed.contains(&Group::Commit));
+        assert!(matches!(
+            view.selected_row(),
+            Some(ListRow::Header(Group::Commit))
+        ));
+        view.handle_key(key(KeyCode::Left));
+        view.handle_key(key(KeyCode::Enter));
+        assert!(!view.collapsed.contains(&Group::Commit));
+        view.handle_key(key(KeyCode::Char('l')));
+        assert_eq!(view.selected().unwrap().path, PathBuf::from("work.rs"));
+        assert!(!view.fullscreen);
+    }
+
+    #[test]
     fn navigates_groups_and_hunks_and_opens_file_at_hunk_line() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
@@ -1091,6 +1454,12 @@ mod tests {
         for text in ["Staged", "Unstaged", "Untracked", "+1/-0", "staged"] {
             assert!(screen(&terminal, text), "{text}");
         }
+        view.handle_key(key(KeyCode::Char('j')));
+        assert!(matches!(
+            view.selected_row(),
+            Some(ListRow::Header(Group::Unstaged))
+        ));
+        assert!(view.detail.is_none());
         view.handle_key(key(KeyCode::Char('j')));
         assert_eq!(view.selected().unwrap().group, Group::Unstaged);
         terminal
@@ -1142,6 +1511,11 @@ mod tests {
         view.handle_key(key(KeyCode::Esc));
         assert!(!view.fullscreen);
         view.handle_key(key(KeyCode::Down));
+        assert!(matches!(
+            view.selected_row(),
+            Some(ListRow::Header(Group::Untracked))
+        ));
+        view.handle_key(key(KeyCode::Right));
         assert_eq!(view.selected().unwrap().group, Group::Untracked);
         fs::write(root.join("untracked"), "new\nsecond\n").unwrap();
         view.refresh(&context);

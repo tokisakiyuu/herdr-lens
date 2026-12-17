@@ -19,6 +19,19 @@ pub enum Group {
     Staged,
     Unstaged,
     Untracked,
+    Commit,
+}
+
+impl Group {
+    pub const ALL: [Self; 4] = [Self::Staged, Self::Unstaged, Self::Untracked, Self::Commit];
+}
+
+pub struct Commit {
+    pub hash: String,
+    pub short_hash: String,
+    pub subject: String,
+    pub changes: Vec<Change>,
+    parent: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -115,6 +128,130 @@ pub fn changes(root: &Path) -> Result<Vec<Change>> {
     Ok(changes)
 }
 
+pub fn commit(root: &Path, depth: usize) -> Result<Option<Commit>> {
+    let revision = if depth == 0 {
+        "HEAD".into()
+    } else {
+        format!("HEAD~{depth}")
+    };
+    let output = command(root)
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{revision}^{{commit}}"),
+        ])
+        .output()?;
+    if !output.status.success() {
+        if output.status.code() == Some(1) {
+            return Ok(None);
+        }
+        return Err(format!(
+            "Could not resolve {revision}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
+    }
+
+    let hash = String::from_utf8(output.stdout)?.trim().to_owned();
+    let info = git_output(command(root).args(["show", "-s", "--format=%h%x00%s%x00%P", &hash]))?;
+    let info = String::from_utf8_lossy(&info);
+    let mut fields = info.trim_end_matches('\n').splitn(3, '\0');
+    let (Some(short_hash), Some(subject), Some(parents)) =
+        (fields.next(), fields.next(), fields.next())
+    else {
+        return Err("Invalid Git commit metadata".into());
+    };
+    let mut commit = Commit {
+        hash,
+        short_hash: short_hash.into(),
+        subject: subject.into(),
+        changes: Vec::new(),
+        parent: parents.split_whitespace().next().map(str::to_owned),
+    };
+    let mut names = Commit::diff_tree(root);
+    names.args(["--name-status", "-z"]);
+    commit.revisions(&mut names);
+    let mut changes = parse_commit_changes(&git_output(&mut names)?)?;
+    if !changes.is_empty() {
+        let mut stats = Commit::diff_tree(root);
+        stats.args(["--numstat", "-z"]);
+        commit.revisions(&mut stats);
+        let stats = parse_numstat(&git_output(&mut stats)?)?;
+        for change in &mut changes {
+            if let Some(&value) = stats.get(&change.path) {
+                change.stats = value;
+            }
+        }
+    }
+    commit.changes = changes;
+    Ok(Some(commit))
+}
+
+impl Commit {
+    fn diff_tree(root: &Path) -> Command {
+        let mut cmd = command(root);
+        cmd.args([
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "-r",
+            "-M",
+            "-C",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+        ]);
+        cmd
+    }
+
+    fn revisions(&self, cmd: &mut Command) {
+        // Comparing with the first parent also gives merge commits a regular patch.
+        if let Some(parent) = &self.parent {
+            cmd.arg(parent);
+        }
+        cmd.arg(&self.hash);
+    }
+
+    pub fn content(&self, root: &Path, change: &Change) -> Result<Content> {
+        let mut cmd = Self::diff_tree(root);
+        cmd.args(["-p", "--unified=3"]);
+        if matches!(change.badge, 'R' | 'C') {
+            cmd.arg(format!("--diff-filter={}", change.badge));
+        }
+        self.revisions(&mut cmd);
+        add_paths(&mut cmd, change);
+        Ok(read_patch(&git_output(&mut cmd)?))
+    }
+}
+
+fn parse_commit_changes(data: &[u8]) -> Result<Vec<Change>> {
+    let mut changes = Vec::new();
+    let mut fields = data
+        .strip_suffix(&[0])
+        .unwrap_or(data)
+        .split(|&byte| byte == 0);
+    while let Some(status) = fields.next().filter(|field| !field.is_empty()) {
+        let badge = status[0];
+        let first = native_path(fields.next().ok_or("Missing path in Git commit diff")?);
+        let (path, original) = if matches!(badge, b'R' | b'C') {
+            (
+                native_path(
+                    fields
+                        .next()
+                        .ok_or("Missing destination in Git commit diff")?,
+                ),
+                Some(first),
+            )
+        } else {
+            (first, None)
+        };
+        changes.push(change(Group::Commit, badge, path, original));
+    }
+    sort_changes(&mut changes);
+    Ok(changes)
+}
+
 pub fn content(root: &Path, change: &Change) -> Result<Content> {
     if change.group == Group::Untracked {
         return Ok(match read_untracked(&root.join(&change.path))? {
@@ -130,15 +267,23 @@ pub fn content(root: &Path, change: &Change) -> Result<Content> {
     if change.badge == 'C' {
         cmd.arg("--diff-filter=C");
     }
-    cmd.args(["--unified=3", "--"]).arg(&change.path);
+    cmd.arg("--unified=3");
+    add_paths(&mut cmd, change);
+    Ok(read_patch(&git_output(&mut cmd)?))
+}
+
+fn add_paths(cmd: &mut Command, change: &Change) {
+    cmd.arg("--").arg(&change.path);
     if let Some(original) = &change.original {
         cmd.arg(original);
     }
-    let bytes = git_output(&mut cmd)?;
+}
+
+fn read_patch(bytes: &[u8]) -> Content {
     if bytes.is_empty() {
-        return Ok(Content::Message("No textual changes"));
+        return Content::Message("No textual changes");
     }
-    let text = String::from_utf8_lossy(&bytes);
+    let text = String::from_utf8_lossy(bytes);
     let diff = Diff::parse(&text);
     if diff.hunks.is_empty()
         && diff
@@ -146,9 +291,9 @@ pub fn content(root: &Path, change: &Change) -> Result<Content> {
             .iter()
             .any(|line| line.text.starts_with("Binary files ") || line.text == "GIT binary patch")
     {
-        return Ok(Content::Message("Binary file"));
+        return Content::Message("Binary file");
     }
-    Ok(Content::Patch(diff))
+    Content::Patch(diff)
 }
 
 fn command(root: &Path) -> Command {
@@ -228,8 +373,19 @@ fn parse_status(data: &[u8]) -> Result<Vec<Change>> {
             }
         }
     }
-    changes.sort_by(|a, b| (a.group, &a.path).cmp(&(b.group, &b.path)));
+    sort_changes(&mut changes);
     Ok(changes)
+}
+
+fn sort_changes(changes: &mut [Change]) {
+    changes.sort_by_cached_key(|change| {
+        let components: Vec<_> = change
+            .path
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+            .collect();
+        (change.group, components, change.path.as_os_str().to_owned())
+    });
 }
 
 fn change(group: Group, badge: u8, path: PathBuf, original: Option<PathBuf>) -> Change {
@@ -578,6 +734,122 @@ mod tests {
         assert_eq!(diff.hunks[1].new_start, 19);
         let added = Diff::parse("@@ -0,0 +1 @@\n+first\n");
         assert_eq!(added.lines[1].new, Some(1));
+    }
+
+    #[test]
+    fn sorts_each_group_by_folded_path_components_then_original_path() {
+        let status = b" M src/ui/b.rs\0 M src/ui/A.rs\0 M src/ui/a.rs\0 M src/ui-old/z.rs\0 M SRC/AGENT.rs\0 M src/ui.rs\0?? src/ui/a.rs\0";
+        let items = parse_status(status).unwrap();
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.path.to_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "SRC/AGENT.rs",
+                "src/ui/A.rs",
+                "src/ui/a.rs",
+                "src/ui/b.rs",
+                "src/ui-old/z.rs",
+                "src/ui.rs",
+                "src/ui/a.rs"
+            ]
+        );
+        let files = parse_commit_changes(
+            b"M\0src/ui/b.rs\0A\0src/ui/a.rs\0R100\0old name.rs\0src/ui/c.rs\0",
+        )
+        .unwrap();
+        assert_eq!(
+            files
+                .iter()
+                .map(|item| item.path.to_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["src/ui/a.rs", "src/ui/b.rs", "src/ui/c.rs"]
+        );
+        assert_eq!(files[2].original.as_deref(), Some(Path::new("old name.rs")));
+    }
+
+    #[test]
+    fn reads_root_and_head_commit_stats_and_uses_the_committed_contents() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        run(root, &["init", "-q"]);
+        assert!(commit(root, 0).unwrap().is_none());
+        fs::write(root.join("source file.rs"), "keep\nold\n").unwrap();
+        fs::write(root.join("old name.rs"), "rename this uniquely\n").unwrap();
+        fs::write(root.join("deleted.rs"), "to remove\n").unwrap();
+        run(root, &["add", "."]);
+        run(root, &["commit", "-qm", "root commit"]);
+
+        run(root, &["mv", "old name.rs", "new name.rs"]);
+        run(root, &["rm", "deleted.rs"]);
+        fs::write(root.join("source file.rs"), "keep\nnew\nextra\n").unwrap();
+        run(root, &["add", "."]);
+        run(root, &["commit", "-qm", "update files"]);
+        fs::write(root.join("source file.rs"), "uncommitted").unwrap();
+
+        let head = commit(root, 0).unwrap().unwrap();
+        assert!(head.hash.starts_with(&head.short_hash));
+        assert_eq!(head.subject, "update files");
+        let edit = find(&head.changes, Group::Commit, "source file.rs");
+        assert_eq!(
+            edit.stats,
+            Stats::Lines {
+                added: 2,
+                removed: 1
+            }
+        );
+        let Content::Patch(diff) = head.content(root, edit).unwrap() else {
+            panic!("expected committed patch")
+        };
+        assert!(
+            diff.lines
+                .iter()
+                .any(|line| line.text == "+new" && line.new == Some(2))
+        );
+        assert!(
+            !diff
+                .lines
+                .iter()
+                .any(|line| line.text.contains("uncommitted"))
+        );
+        let renamed = find(&head.changes, Group::Commit, "new name.rs");
+        assert_eq!(renamed.badge, 'R');
+        assert_eq!(renamed.original.as_deref(), Some(Path::new("old name.rs")));
+        assert_eq!(
+            renamed.stats,
+            Stats::Lines {
+                added: 0,
+                removed: 0
+            }
+        );
+        assert!(
+            matches!(head.content(root, renamed).unwrap(), Content::Patch(diff) if diff.lines.iter().any(|line| line.text == "rename from old name.rs"))
+        );
+        let deleted = find(&head.changes, Group::Commit, "deleted.rs");
+        assert_eq!(
+            deleted.stats,
+            Stats::Lines {
+                added: 0,
+                removed: 1
+            }
+        );
+
+        let first = commit(root, 1).unwrap().unwrap();
+        assert_eq!(first.subject, "root commit");
+        assert_ne!(first.hash, head.hash);
+        let file = find(&first.changes, Group::Commit, "source file.rs");
+        assert_eq!(
+            file.stats,
+            Stats::Lines {
+                added: 2,
+                removed: 0
+            }
+        );
+        assert!(
+            matches!(first.content(root, file).unwrap(), Content::Patch(diff) if diff.lines.iter().any(|line| line.text == "+old" && line.new == Some(2)))
+        );
+        assert!(commit(root, 2).unwrap().is_none());
     }
 
     #[test]

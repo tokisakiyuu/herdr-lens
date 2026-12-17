@@ -58,18 +58,23 @@ The values `disable` and `none` have the same effect.
 
 ## Git changes
 
-Git lists staged, unstaged, and untracked paths with status badges and line
-counts. The right panel shows the selected patch with old and new line
-numbers. Untracked text appears as added lines, and untracked images preview
-inline on terminals with Kitty graphics support.
+Git groups staged, unstaged, untracked, and committed files. Each group
+lists flat paths sorted by component, with status badges and line counts.
+The Commit section starts at `HEAD` and follows first-parent history through
+the root commit. The right panel shows the selected patch with old and new
+line numbers. Untracked text appears as added lines, and untracked images
+preview inline on terminals with Kitty graphics support.
 
 | Key | Git action |
 | --- | --- |
-| `j` / `k` or arrows | Select a changed file |
+| `j` / `k` or ↑/↓ | Select a section heading or file |
+| `h` / `l` or ←/→ in the list | Collapse or expand the current section. Press `l` on an expanded heading to select its first file |
+| `Enter` on a collapsed heading or click a heading | Expand the section. Clicking also collapses an expanded section |
+| `[` / `<` and `]` / `>` in the Commit section | Browse older and newer commits |
 | `Enter` / `z` in the list | Expand the diff |
 | `j` / `k`, `Ctrl+d` / `Ctrl+u`, `g` / `G` | Move the cursor in the expanded diff |
 | `h` / `l` | Scroll the expanded diff horizontally |
-| `[` / `]` | Jump to the previous or next hunk |
+| `[` / `]` in the expanded diff | Jump to the previous or next hunk |
 | `Enter` in the expanded diff or `o` | Open the corresponding working-tree line in Files |
 | Click a diff line | Move the cursor. Click the selected line again to open it in Files |
 | `z` in the expanded diff | Return to the change list |

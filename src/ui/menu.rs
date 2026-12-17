@@ -19,6 +19,8 @@ pub(super) enum Context {
     GitList {
         selected: bool,
         detail: bool,
+        section: bool,
+        history: bool,
     },
     GitDetail {
         patch: bool,
@@ -94,12 +96,23 @@ impl Context {
                     add(&[("f", Char('f'))], "Focus drawer");
                 }
             }
-            Self::GitList { selected, detail } => {
-                if selected {
+            Self::GitList {
+                selected,
+                detail,
+                section,
+                history,
+            } => {
+                if section {
+                    add(&[("j", Char('j')), ("k", Char('k'))], "Next / previous row");
+                    add(&[("h", Char('h')), ("l", Char('l'))], "Collapse / expand");
+                }
+                if history {
                     add(
-                        &[("j", Char('j')), ("k", Char('k'))],
-                        "Next / previous file",
+                        &[("[", Char('[')), ("]", Char(']'))],
+                        "Older / newer commit",
                     );
+                }
+                if selected {
                     if detail {
                         add(&[("Enter", Enter), ("z", Char('z'))], "Expand diff");
                     }
