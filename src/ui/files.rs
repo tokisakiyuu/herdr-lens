@@ -677,11 +677,11 @@ impl Files {
         self.search_before_edit = Some(self.query.clone());
     }
 
-    pub fn handle_key(&mut self, key: KeyEvent) -> bool {
-        self.notice = None;
+    pub fn handle_key(&mut self, key: KeyEvent) {
         if self.editing_search() {
+            self.notice = None;
             match key.code {
-                KeyCode::Esc => {
+                KeyCode::Esc if key.kind == KeyEventKind::Press => {
                     self.query = self.search_before_edit.take().unwrap();
                     self.apply_filter();
                 }
@@ -702,9 +702,22 @@ impl Files {
                 }
                 _ => {}
             }
-            return true;
+            return;
         }
 
+        if key.code == KeyCode::Esc {
+            if key.kind == KeyEventKind::Press {
+                if !self.fullscreen && !self.query.is_empty() {
+                    self.query.clear();
+                    self.apply_filter();
+                } else if let Some(preview) = &mut self.preview {
+                    preview.escape();
+                }
+            }
+            return;
+        }
+
+        self.notice = None;
         if key.kind == KeyEventKind::Press
             && !key
                 .modifiers
@@ -713,15 +726,15 @@ impl Files {
             match key.code {
                 KeyCode::Char('e') => {
                     self.toggle_file_tree();
-                    return true;
+                    return;
                 }
                 KeyCode::Char('f') => {
                     self.find_files();
-                    return true;
+                    return;
                 }
                 KeyCode::Char('X') => {
                     self.clear_selections();
-                    return true;
+                    return;
                 }
                 _ => {}
             }
@@ -736,27 +749,18 @@ impl Files {
                     },
                 );
             }
-            return true;
+            return;
         }
         if key.code == KeyCode::Char('r') && key.kind == KeyEventKind::Press {
             self.refresh();
-            return true;
+            return;
         }
 
         if self.fullscreen {
-            match key.code {
-                KeyCode::Esc if key.kind == KeyEventKind::Press => {
-                    if self.narrow || !self.preview.as_mut().is_some_and(Preview::escape) {
-                        self.leave();
-                    }
-                }
-                _ => {
-                    if let Some(preview) = &mut self.preview {
-                        preview.handle_key(key);
-                    }
-                }
+            if let Some(preview) = &mut self.preview {
+                preview.handle_key(key);
             }
-            return true;
+            return;
         }
 
         match key.code {
@@ -778,14 +782,8 @@ impl Files {
             {
                 self.fullscreen = true;
             }
-            KeyCode::Esc if !self.query.is_empty() => {
-                self.query.clear();
-                self.apply_filter();
-            }
-            KeyCode::Esc => return false,
             _ => {}
         }
-        true
     }
 
     pub fn status(&self) -> Option<&str> {
@@ -1121,7 +1119,7 @@ mod tests {
     }
 
     fn press(files: &mut Files, key: KeyCode) {
-        assert!(files.handle_key(KeyEvent::new(key, KeyModifiers::NONE)));
+        files.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
     }
 
     #[test]
@@ -1241,6 +1239,8 @@ mod tests {
         press(&mut files, KeyCode::Esc);
         assert!(files.fullscreen);
         press(&mut files, KeyCode::Esc);
+        assert!(files.fullscreen);
+        press(&mut files, KeyCode::Char('e'));
         assert_eq!(
             files.selected_relative(),
             Some(Path::new("src/deep/.hidden/note.rs"))
@@ -1273,7 +1273,7 @@ mod tests {
         image::DynamicImage::new_rgba8(2, 2).save(&image).unwrap();
         let mut files = browse(temp.path());
         files.open_file(image, FileLocation::default());
-        press(&mut files, KeyCode::Esc);
+        press(&mut files, KeyCode::Char('e'));
         let mut terminal = Terminal::new(TestBackend::new(100, 15)).unwrap();
         terminal
             .draw(|frame| {

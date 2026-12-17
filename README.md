@@ -5,7 +5,9 @@ headers show the tabs and current branch when it fits. The Refs HUD shows
 the tabs, queued Review count when present, and `?`. Press `1`, `2`,
 or `3` to switch between Refs, Git, and Files. Press `r` to refresh the
 current view, `p` to browse the Review queue, or `q` to quit Rimuru.
+If you use the Herdr binding below, `prefix+shift+u` also closes the overlay.
 In Files search and comment editors, these keys enter text.
+`Esc` dismisses the active popup or cancels the current temporary mode.
 
 Press or tap `?` to open the lower-right context menu. It shows actions
 available in the current view and state. Click an action to run it, scroll
@@ -15,9 +17,8 @@ press `?` or `Esc` or click outside to close it.
 Tabs, menu actions, and the Review badge also respond to terminal mouse and
 touch events. Below 76 columns, Refs puts its drawer at the bottom and wraps
 long targets. Files and Git show one panel at a time. Tap a file or press
-`Enter` to open its preview, then press `Esc` to return to the list. In
-Files, `e` toggles the file tree and `f` opens it in search mode. In Git,
-`e` toggles the Changes list and expanded diff.
+`Enter` to open its preview. Use `e` to switch between the list and preview
+in Files and Git. In Files, `f` opens the tree in search mode.
 
 In source previews and Git diffs, swipe sideways on one row or use a
 horizontal wheel gesture to pan across long lines. Drag across rows in
@@ -47,7 +48,7 @@ File targets copy as resolved paths with an optional `:row:col` suffix.
 | `y` | Copy the selected target via OSC 52 |
 | `Enter` | Open an HTTP(S) URL when enabled, or jump to a local file preview in Files |
 | `r` | Recapture the original pane and its session metadata |
-| `Esc` | Close the overlay |
+| `Esc` | Close the reference drawer |
 
 Refs disables opening HTTP(S) URLs when any of `SSH_CONNECTION`,
 `SSH_CLIENT`, or `SSH_TTY` is nonempty in the overlay environment. On Linux,
@@ -80,7 +81,6 @@ preview inline on terminals with Kitty graphics support.
 | `e` in the expanded diff | Return to the change list |
 | `y` | Copy the selected file's absolute path via OSC 52 |
 | `r` | Refresh the Git status, diff, and source pane context |
-| `Esc` | Return from the expanded diff to the list, or quit from the list |
 
 ## Files and previews
 
@@ -125,7 +125,7 @@ the target range and moves the cursor to its first line.
 | `a` | Toggle the whole-file reference if nothing is selected. Line selections are already queued |
 | `c` | Comment below the current or only selection. An active visual range locks first. With no selection, comment above the preview |
 | `e` | Return to the tree and keep the queued review |
-| `Esc` | Cancel the comment editor or visual range first, then clear selections, then return to the tree |
+| `Esc` | Cancel the comment editor or visual range, or clear line selections |
 
 Line selections and comments are queued locally in the current Rimuru
 session. Press `Enter` in a comment editor to save the card. Press `c` again

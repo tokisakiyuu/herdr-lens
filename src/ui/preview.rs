@@ -154,10 +154,9 @@ impl Preview {
         }
     }
 
-    pub fn escape(&mut self) -> bool {
-        match &mut self.content {
-            Content::Text(text) => text.escape(),
-            Content::Image(_) => false,
+    pub fn escape(&mut self) {
+        if let Content::Text(text) = &mut self.content {
+            text.escape();
         }
     }
 

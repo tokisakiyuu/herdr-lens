@@ -321,9 +321,12 @@ impl TextPreview {
         Some(self.insert_selection(rows))
     }
 
-    pub(super) fn escape(&mut self) -> bool {
+    pub(super) fn escape(&mut self) {
         self.card_focus = None;
-        self.visual.take().is_some() || self.clear_selections()
+        self.drag = None;
+        if self.visual.take().is_none() {
+            self.clear_selections();
+        }
     }
 
     pub(super) fn clear_selections(&mut self) -> bool {
@@ -1375,8 +1378,10 @@ mod tests {
         preview.handle_key(input(KeyCode::Char('V')));
         preview.handle_key(input(KeyCode::Char('G')));
         assert_eq!(ranges(&preview), vec![(1, 2)]);
-        assert!(preview.escape());
-        assert!(!preview.escape());
+        preview.escape();
+        assert!(ranges(&preview).is_empty());
+        preview.escape();
+        assert!(ranges(&preview).is_empty());
         preview.handle_key(input(KeyCode::Char('v')));
         preview.handle_key(input(KeyCode::Char('v')));
         assert_eq!(ranges(&preview), vec![(5, 5)]);
@@ -1407,7 +1412,8 @@ mod tests {
         for ch in ['v', 'G'] {
             press(&mut preview, ch);
         }
-        assert!(preview.escape());
+        preview.escape();
+        assert!(preview.visual.is_none());
         assert_eq!(preview.selections.len(), 2);
         for ch in ['k', 'v', 'g', 'v'] {
             press(&mut preview, ch);

@@ -221,6 +221,10 @@ impl References {
                     self.list_focused = false;
                 }
             }
+            KeyCode::Esc if key.kind == KeyEventKind::Press => {
+                self.show_list = false;
+                self.list_focused = false;
+            }
             KeyCode::Char('f') if self.show_list => self.list_focused = !self.list_focused,
             KeyCode::Tab => self.navigate(key.modifiers.contains(KeyModifiers::SHIFT)),
             KeyCode::BackTab | KeyCode::Up | KeyCode::Left | KeyCode::Char('k' | 'h') => {

@@ -384,13 +384,14 @@ impl GitView {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
+        if key.code == KeyCode::Esc {
+            return true;
+        }
         self.notice = None;
         if !self.fullscreen && key.kind == KeyEventKind::Press && self.navigate_section(key.code) {
             return true;
         }
         match key.code {
-            KeyCode::Esc if self.fullscreen => self.leave(),
-            KeyCode::Esc => return false,
             KeyCode::Char('r') if key.kind == KeyEventKind::Press => return false,
             KeyCode::Enter | KeyCode::Char('e')
                 if key.kind == KeyEventKind::Press && self.detail.is_some() =>
@@ -1308,7 +1309,7 @@ mod tests {
         view.handle_key(key(KeyCode::Enter));
         draw(&mut terminal, &mut view);
         assert!(screen(&terminal, "code.rs · HEAD~1"));
-        view.handle_key(key(KeyCode::Esc));
+        view.handle_key(key(KeyCode::Char('e')));
 
         view.handle_key(key(KeyCode::Char('[')));
         draw(&mut terminal, &mut view);
@@ -1344,7 +1345,7 @@ mod tests {
         assert_eq!(path, file);
         assert_eq!(location.row, Some(32));
 
-        view.handle_key(key(KeyCode::Esc));
+        view.handle_key(key(KeyCode::Char('e')));
         view.handle_key(key(KeyCode::Down));
         assert_eq!(view.selected().unwrap().path, PathBuf::from("gone.rs"));
         assert!(view.file_to_open().is_none());
@@ -1587,7 +1588,7 @@ mod tests {
         let (path, location) = view.file_to_open().unwrap();
         assert_eq!(path, file);
         assert_eq!(location.row, Some(33));
-        view.handle_key(key(KeyCode::Esc));
+        view.handle_key(key(KeyCode::Char('e')));
         assert!(!view.fullscreen);
         view.handle_key(key(KeyCode::Down));
         assert!(matches!(

@@ -91,9 +91,11 @@ impl Context {
                     }
                     add(&[("y", Char('y'))], "Copy target");
                 }
-                add(&[("v", Char('v'))], "Toggle drawer");
                 if drawer {
+                    add(&[("v", Char('v')), ("Esc", Esc)], "Close drawer");
                     add(&[("f", Char('f'))], "Focus drawer");
+                } else {
+                    add(&[("v", Char('v'))], "Toggle drawer");
                 }
             }
             Self::GitList {
@@ -137,7 +139,7 @@ impl Context {
                 } else {
                     add(&[("o", Char('o'))], "Open in Files");
                 }
-                add(&[("e", Char('e')), ("Esc", Esc)], "Back to changes");
+                add(&[("e", Char('e'))], "Back to changes");
                 add(&[("y", Char('y'))], "Copy path");
             }
             Self::FilesTree {
@@ -207,6 +209,11 @@ impl Context {
                     }
                     if selections > 0 || visual {
                         add(&[("X", Char('X'))], "Clear selections");
+                    }
+                    if visual {
+                        add(&[("Esc", Esc)], "Cancel visual mode");
+                    } else if selections > 0 {
+                        add(&[("Esc", Esc)], "Clear line selections");
                     }
                     if selections > 1 {
                         add(&[("[", Char('[')), ("]", Char(']'))], "Jump selection");

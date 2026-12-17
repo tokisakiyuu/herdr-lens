@@ -348,7 +348,10 @@ impl App {
             self.files.as_mut().unwrap().handle_review_key(key, base);
             return true;
         }
-        if key.kind == KeyEventKind::Release || key.code == KeyCode::Char(' ') {
+        if key.kind == KeyEventKind::Release
+            || key.code == KeyCode::Char(' ')
+            || (key.code == KeyCode::Esc && key.kind != KeyEventKind::Press)
+        {
             return true;
         }
         if key.code == KeyCode::Char('?') {
@@ -446,8 +449,11 @@ impl App {
             self.status = None;
             return true;
         }
-        self.status = None;
-        if self.tab == Tab::Files && self.files.as_mut().unwrap().handle_key(key) {
+        if key.code != KeyCode::Esc {
+            self.status = None;
+        }
+        if self.tab == Tab::Files {
+            self.files.as_mut().unwrap().handle_key(key);
             return true;
         }
         if self.tab == Tab::Git {
@@ -466,7 +472,6 @@ impl App {
             }
         }
         match key.code {
-            KeyCode::Esc => return false,
             KeyCode::Char('r') if key.kind == KeyEventKind::Press => self.refresh(),
             _ if self.tab == Tab::Refs => {
                 let action = self.refs.handle_key(key);
@@ -911,7 +916,7 @@ mod tests {
         press(&mut app, KeyCode::Char('r'));
         assert!(screen(&mut app).contains(".my file.rs:2:3"));
         press(&mut app, KeyCode::Esc);
-        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('e'));
         let listing = screen(&mut app);
         assert!(listing.contains("▎   .my file.rs"), "{listing}");
         assert!(listing.contains("all files"));
@@ -967,6 +972,8 @@ mod tests {
         assert!(app.picture().is_some());
         assert!(screen(&mut app).contains("3 × 2"));
         press(&mut app, KeyCode::Esc);
+        assert!(app.picture().is_some());
+        press(&mut app, KeyCode::Char('e'));
         assert!(app.picture().is_none());
         press(&mut app, KeyCode::Char('1'));
         press(&mut app, KeyCode::Tab);
@@ -1005,7 +1012,7 @@ mod tests {
         assert_eq!(app.tab, Tab::Files);
         assert!(screen(&mut app).contains("code.rs:1"));
         press(&mut app, KeyCode::Esc);
-        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('e'));
         assert!(screen(&mut app).contains("▎       code.rs"));
     }
 
@@ -1026,16 +1033,60 @@ mod tests {
     }
 
     #[test]
-    fn files_escape_clears_link_selection_before_returning_to_the_tree() {
+    fn files_escape_cancels_comment_visual_and_selection_without_leaving_preview() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("code.rs"), "first\nsecond\nthird").unwrap();
         let mut app = refs_app("code.rs:2", root.path());
         press(&mut app, KeyCode::Enter);
-        assert!(screen(&mut app).contains("2  second"));
+        screen(&mut app);
+
+        press(&mut app, KeyCode::Char('c'));
+        assert!(app.files.as_ref().unwrap().editing_comment());
         press(&mut app, KeyCode::Esc);
-        assert!(!screen(&mut app).contains("Files (1)"));
+        assert!(!app.files.as_ref().unwrap().editing_comment());
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 1);
+
+        press(&mut app, KeyCode::Char('v'));
+        assert!(screen(&mut app).contains(" VISUAL "));
+        press(&mut app, KeyCode::Esc);
+        assert!(!screen(&mut app).contains(" VISUAL "));
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 1);
+
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Esc);
+            let files = app.files.as_ref().unwrap();
+            assert_eq!(files.queued_count(), 0);
+            assert_eq!(files.expanded_preview_is_text(), Some(true));
+        }
+        press(&mut app, KeyCode::Char('e'));
+        assert!(screen(&mut app).contains("Files (1)"));
         press(&mut app, KeyCode::Esc);
         assert!(screen(&mut app).contains("Files (1)"));
+    }
+
+    #[test]
+    fn refs_escape_dismisses_menu_queue_and_drawer_one_at_a_time() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = refs_app("https://example.test", root.path());
+        press(&mut app, KeyCode::Char('v'));
+        press(&mut app, KeyCode::Char('f'));
+        assert!(screen(&mut app).contains("References"));
+        press(&mut app, KeyCode::Char('p'));
+        press(&mut app, KeyCode::Char('?'));
+
+        press(&mut app, KeyCode::Esc);
+        assert!(app.menu.is_none() && app.review.is_some());
+        press(&mut app, KeyCode::Esc);
+        assert!(app.review.is_none());
+        assert!(screen(&mut app).contains("References"));
+
+        let selected = app.refs.cursor();
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(app.tab, Tab::Refs);
+            assert_eq!(app.refs.cursor(), selected);
+            assert!(!screen(&mut app).contains("References"));
+        }
     }
 
     #[test]
@@ -1293,13 +1344,13 @@ mod tests {
                 saved.find(&format!("Comment queued · [{file}]")).unwrap()
                     < saved.find(content).unwrap()
             );
-            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Char('e'));
             assert!(screen(&mut app).contains(&format!("● {file}")));
             press(&mut app, KeyCode::Enter);
             press(&mut app, KeyCode::Char('c'));
             assert!(screen(&mut app).contains('检'));
             press(&mut app, KeyCode::Esc);
-            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Char('e'));
             press(&mut app, KeyCode::Down);
         }
     }
@@ -1567,7 +1618,7 @@ mod tests {
             press(&mut app, key);
             assert!(!screen(&mut app).contains("Files (1)"));
         }
-        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('e'));
         assert!(screen(&mut app).contains("Files (1)"));
 
         press(&mut app, KeyCode::Char('e'));
@@ -1648,6 +1699,11 @@ mod tests {
         press(&mut app, KeyCode::Char('e'));
         assert!(!screen(&mut app).contains("Changes"));
         assert!(!app.handle_key(quit));
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Esc);
+            assert!(!screen(&mut app).contains("Changes"));
+        }
+        press(&mut app, KeyCode::Char('e'));
         press(&mut app, KeyCode::Esc);
         assert!(screen(&mut app).contains("Changes"));
 
@@ -1660,6 +1716,8 @@ mod tests {
         );
         assert!(!app.handle_key(quit));
         press(&mut app, KeyCode::Esc);
+        assert!(!screen(&mut app).contains("Files (1)"));
+        press(&mut app, KeyCode::Char('e'));
         assert!(screen(&mut app).contains("Files (1)"));
         press(&mut app, KeyCode::Char('?'));
         press(&mut app, KeyCode::Esc);
@@ -1982,9 +2040,13 @@ mod tests {
         assert!(footer.contains('…') && footer.contains("files.rs") && footer.ends_with(" ? "));
         press(&mut app, KeyCode::Char('v'));
         press(&mut app, KeyCode::Char('v'));
-        press(&mut app, KeyCode::Esc);
+        for _ in 0..2 {
+            press(&mut app, KeyCode::Esc);
+            assert!(!phone_draw(&mut app, &mut terminal).contains("Files (1)"));
+            assert_eq!(app.files.as_ref().unwrap().queued_count(), 0);
+        }
+        press(&mut app, KeyCode::Char('e'));
         assert!(phone_draw(&mut app, &mut terminal).contains("Files (1)"));
-        assert_eq!(app.files.as_ref().unwrap().queued_count(), 1);
         press(&mut app, KeyCode::Enter);
         assert!(phone_draw(&mut app, &mut terminal).contains("preview-body"));
         press(&mut app, KeyCode::Char('e'));
@@ -2026,6 +2088,8 @@ mod tests {
             "{diff}"
         );
         press(&mut app, KeyCode::Esc);
+        assert!(!phone_draw(&mut app, &mut terminal).contains("Changes"));
+        press(&mut app, KeyCode::Char('e'));
         assert!(phone_draw(&mut app, &mut terminal).contains("Changes"));
         press(&mut app, KeyCode::Enter);
         assert!(phone_draw(&mut app, &mut terminal).contains("narrow-diff-contents"));
@@ -2168,6 +2232,8 @@ mod tests {
         let expanded = draw(&mut app, &mut terminal).unwrap();
         assert!(expanded.x < split.x);
         press(&mut app, KeyCode::Esc);
+        assert_eq!(draw(&mut app, &mut terminal), Some(expanded));
+        press(&mut app, KeyCode::Char('e'));
         assert!(draw(&mut app, &mut terminal).is_none());
         drop(graphics);
         assert_eq!(
