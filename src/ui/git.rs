@@ -392,7 +392,7 @@ impl GitView {
             KeyCode::Esc if self.fullscreen => self.leave(),
             KeyCode::Esc => return false,
             KeyCode::Char('r') if key.kind == KeyEventKind::Press => return false,
-            KeyCode::Enter | KeyCode::Char('z')
+            KeyCode::Enter | KeyCode::Char('e')
                 if key.kind == KeyEventKind::Press && self.detail.is_some() =>
             {
                 self.fullscreen = !self.fullscreen;

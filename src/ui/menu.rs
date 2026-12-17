@@ -114,7 +114,7 @@ impl Context {
                 }
                 if selected {
                     if detail {
-                        add(&[("Enter", Enter), ("z", Char('z'))], "Expand diff");
+                        add(&[("Enter", Enter), ("e", Char('e'))], "Expand diff");
                     }
                     add(&[("o", Char('o'))], "Open in Files");
                     add(&[("y", Char('y'))], "Copy path");
@@ -137,7 +137,7 @@ impl Context {
                 } else {
                     add(&[("o", Char('o'))], "Open in Files");
                 }
-                add(&[("z", Char('z')), ("Esc", Esc)], "Back to changes");
+                add(&[("e", Char('e')), ("Esc", Esc)], "Back to changes");
                 add(&[("y", Char('y'))], "Copy path");
             }
             Self::FilesTree {

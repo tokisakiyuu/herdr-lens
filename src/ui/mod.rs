@@ -999,7 +999,7 @@ mod tests {
         assert!(!screen(&mut app).contains("code.rs"));
         press(&mut app, KeyCode::Char('2'));
         assert!(screen(&mut app).contains("Staged"));
-        press(&mut app, KeyCode::Char('z'));
+        press(&mut app, KeyCode::Char('e'));
         assert!(!screen(&mut app).contains("Staged"));
         press(&mut app, KeyCode::Char('o'));
         assert_eq!(app.tab, Tab::Files);
@@ -1400,7 +1400,7 @@ mod tests {
             ('?', "Refs", "Toggle drawer", "Focus drawer"),
             ('v', "Refs", "Focus drawer", "Find files"),
             ('2', "Git · Changes", "Expand diff", "Open line in Files"),
-            ('z', "Git · Diff", "Open line in Files", "Expand diff"),
+            ('e', "Git · Diff", "Open line in Files", "Expand diff"),
             ('3', "Files · Tree", "Find files", "Visual select"),
         ] {
             if key != '?' {
@@ -1645,7 +1645,7 @@ mod tests {
 
         press(&mut app, KeyCode::Char('2'));
         assert!(!app.handle_key(quit));
-        press(&mut app, KeyCode::Char('z'));
+        press(&mut app, KeyCode::Char('e'));
         assert!(!screen(&mut app).contains("Changes"));
         assert!(!app.handle_key(quit));
         press(&mut app, KeyCode::Esc);
@@ -2030,7 +2030,13 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert!(phone_draw(&mut app, &mut terminal).contains("narrow-diff-contents"));
         press(&mut app, KeyCode::Char('z'));
+        assert!(!phone_draw(&mut app, &mut terminal).contains("Changes"));
+        press(&mut app, KeyCode::Char('e'));
         assert!(phone_draw(&mut app, &mut terminal).contains("Changes"));
+        press(&mut app, KeyCode::Char('z'));
+        assert!(phone_draw(&mut app, &mut terminal).contains("Changes"));
+        press(&mut app, KeyCode::Char('e'));
+        assert!(!phone_draw(&mut app, &mut terminal).contains("Changes"));
     }
 
     #[test]
