@@ -35,12 +35,13 @@ enum Detail {
 enum ListRow {
     Header(Group),
     File(Group, usize),
+    Empty(Group),
 }
 
 impl ListRow {
     fn group(self) -> Group {
         match self {
-            Self::Header(group) | Self::File(group, _) => group,
+            Self::Header(group) | Self::File(group, _) | Self::Empty(group) => group,
         }
     }
 }
@@ -144,9 +145,14 @@ impl GitView {
         let mut rows = Vec::new();
         for group in Group::ALL {
             let count = self.group_changes(group).len();
-            if count > 0 || (group == Group::Commit && self.commit.is_some()) {
-                rows.push(ListRow::Header(group));
-                if !self.collapsed.contains(&group) {
+            if count == 0 && (group == Group::Staged || self.root.is_none()) {
+                continue;
+            }
+            rows.push(ListRow::Header(group));
+            if !self.collapsed.contains(&group) {
+                if count == 0 {
+                    rows.push(ListRow::Empty(group));
+                } else {
                     rows.extend((0..count).map(|index| ListRow::File(group, index)));
                 }
             }
@@ -224,7 +230,7 @@ impl GitView {
 
     fn selected(&self) -> Option<&Change> {
         match self.selected_row()? {
-            ListRow::Header(_) => None,
+            ListRow::Header(_) | ListRow::Empty(_) => None,
             ListRow::File(group, index) => self.group_changes(group).get(index),
         }
     }
@@ -300,6 +306,7 @@ impl GitView {
                                     self.fullscreen = true;
                                 }
                             }
+                            ListRow::Empty(_) => {}
                         }
                     }
                 }
@@ -329,9 +336,10 @@ impl GitView {
                 selected: self.selected().is_some(),
                 detail: self.detail.is_some(),
                 section: self.selected_row().is_some(),
-                history: self
-                    .selected_row()
-                    .is_some_and(|row| row.group() == Group::Commit),
+                history: self.commit.is_some()
+                    && self
+                        .selected_row()
+                        .is_some_and(|row| row.group() == Group::Commit),
             }
         }
     }
@@ -350,12 +358,13 @@ impl GitView {
 
     fn step(&mut self, forward: bool) {
         if let Some(row) = self.list.selected() {
+            let is_selectable = |index: &usize| !matches!(self.rows[*index], ListRow::Empty(_));
             let next = if forward {
-                (row + 1).min(self.rows.len() - 1)
+                (row + 1..self.rows.len()).find(is_selectable)
             } else {
-                row.saturating_sub(1)
+                (0..row).rev().find(is_selectable)
             };
-            self.select_row(next);
+            self.select_row(next.unwrap_or(row));
         }
     }
 
@@ -376,8 +385,11 @@ impl GitView {
             {
                 self.step(true)
             }
-            KeyCode::Char('[' | '<') if group == Group::Commit => self.switch_commit(true),
-            KeyCode::Char(']' | '>') if group == Group::Commit => self.switch_commit(false),
+            KeyCode::Char(direction @ ('[' | '<' | ']' | '>'))
+                if group == Group::Commit && self.commit.is_some() =>
+            {
+                self.switch_commit(matches!(direction, '[' | '<'));
+            }
             _ => return false,
         }
         true
@@ -471,13 +483,10 @@ impl GitView {
         self.list_hit.area = Rect::default();
         self.detail_area = Rect::default();
         if self.rows.is_empty() {
-            let message = if let Some(error) = &self.scan_error {
-                display_text(error)
-            } else if self.root.is_none() {
-                "Not a Git repository".into()
-            } else {
-                "Working tree clean".into()
-            };
+            let message = self
+                .scan_error
+                .as_deref()
+                .map_or_else(|| "Not a Git repository".into(), display_text);
             let body = theme::section(frame, area, "Git", theme::BASE);
             frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: true }), body);
             return None;
@@ -515,6 +524,16 @@ impl GitView {
                         self.section_title(group, width),
                         Style::new().fg(theme::CYAN).bold(),
                     ),
+                    ListRow::Empty(group) => {
+                        let text = match group {
+                            Group::Unstaged => "  No unstaged changes",
+                            Group::Untracked => "  No untracked files",
+                            Group::Commit if self.commit.is_none() => "  No commits yet",
+                            Group::Commit => "  No files changed in this commit",
+                            Group::Staged => "  No staged changes",
+                        };
+                        Line::styled(text, Style::new().fg(theme::MUTED))
+                    }
                     ListRow::File(group, index) => {
                         Self::file_line(&self.group_changes(group)[index], width)
                     }
@@ -592,6 +611,7 @@ impl GitView {
             Group::Staged => format!("{icon} Staged"),
             Group::Unstaged => format!("{icon} Unstaged"),
             Group::Untracked => format!("{icon} Untracked"),
+            Group::Commit if self.commit.is_none() => format!("{icon} Commit"),
             Group::Commit => {
                 let commit = self.commit.as_ref().unwrap();
                 let revision = git::commit_revision(self.commit_depth);
@@ -1228,15 +1248,19 @@ mod tests {
     }
 
     #[test]
-    fn renders_non_repo_and_clean_repo_messages() {
+    fn renders_non_repo_and_keeps_empty_repository_sections_visible() {
         let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
+        let draw = |terminal: &mut Terminal<TestBackend>, view: &mut GitView| {
+            terminal
+                .draw(|frame| {
+                    view.draw(frame, frame.area());
+                })
+                .unwrap();
+        };
         let mut view = GitView::new(&SessionContext::default());
-        terminal
-            .draw(|frame| {
-                view.draw(frame, frame.area());
-            })
-            .unwrap();
+        draw(&mut terminal, &mut view);
         assert!(screen(&terminal, "Not a Git repository"));
+        assert!(!screen(&terminal, "Unstaged"));
 
         let directory = tempfile::tempdir().unwrap();
         git(directory.path(), &["init", "-q"]);
@@ -1245,12 +1269,133 @@ mod tests {
             ..SessionContext::default()
         };
         view.refresh(&context);
-        terminal
-            .draw(|frame| {
-                view.draw(frame, frame.area());
-            })
-            .unwrap();
+        draw(&mut terminal, &mut view);
         assert!(screen(&terminal, "Working tree clean"));
+        for title in ["▾ Unstaged", "▾ Untracked", "▾ Commit"] {
+            assert!(screen(&terminal, title), "{title}");
+        }
+        let hints = [
+            (2, "No unstaged changes"),
+            (4, "No untracked files"),
+            (6, "No commits yet"),
+        ];
+        let buffer = terminal.backend().buffer();
+        for (y, hint) in hints {
+            let x = 5; // List inset, selection gutter, and hint indentation.
+            let text: String = (x..x + hint.len() as u16)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect();
+            assert_eq!(text, hint);
+            assert_eq!(buffer[(x, y)].fg, theme::MUTED);
+        }
+        assert!(matches!(
+            view.selected_row(),
+            Some(ListRow::Header(Group::Unstaged))
+        ));
+        view.handle_key(key(KeyCode::Down));
+        assert!(matches!(
+            view.selected_row(),
+            Some(ListRow::Header(Group::Untracked))
+        ));
+        for (y, _) in hints {
+            assert!(!view.mouse(mouse::Action::Click, Position::new(5, y)));
+            assert!(matches!(
+                view.selected_row(),
+                Some(ListRow::Header(Group::Untracked))
+            ));
+        }
+        view.handle_key(key(KeyCode::Down));
+        assert!(matches!(
+            view.selected_row(),
+            Some(ListRow::Header(Group::Commit))
+        ));
+        view.handle_key(key(KeyCode::Up));
+        view.handle_key(key(KeyCode::Up));
+        for group in [Group::Unstaged, Group::Untracked, Group::Commit] {
+            assert!(
+                matches!(view.selected_row(), Some(ListRow::Header(current)) if current == group)
+            );
+            view.handle_key(key(KeyCode::Char('h')));
+            view.handle_key(key(KeyCode::Down));
+        }
+        draw(&mut terminal, &mut view);
+        for title in ["▸ Unstaged (0)", "▸ Untracked (0)", "▸ Commit (0)"] {
+            assert!(screen(&terminal, title), "{title}");
+        }
+        for (_, hint) in hints {
+            assert!(!screen(&terminal, hint), "{hint}");
+        }
+        view.mouse(mouse::Action::Click, Position::new(5, 3));
+        draw(&mut terminal, &mut view);
+        assert!(screen(&terminal, "No commits yet"));
+        assert!(view.detail.is_none());
+    }
+
+    #[test]
+    fn clean_repository_keeps_worktree_sections_visible_and_selects_commit_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        git(root, &["init", "-q"]);
+        fs::write(root.join("code.rs"), "root content\n").unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "first commit"]);
+        git(root, &["commit", "--allow-empty", "-qm", "empty commit"]);
+        let mut view = GitView::new(&SessionContext {
+            git_root: Some(root.into()),
+            ..SessionContext::default()
+        });
+        let mut terminal = Terminal::new(TestBackend::new(50, 14)).unwrap();
+        let draw = |terminal: &mut Terminal<TestBackend>, view: &mut GitView| {
+            terminal
+                .draw(|frame| {
+                    view.draw(frame, frame.area());
+                })
+                .unwrap();
+        };
+        draw(&mut terminal, &mut view);
+        for text in [
+            "▾ Unstaged",
+            "No unstaged changes",
+            "▾ Untracked",
+            "No untracked files",
+            "▾ Commit · HEAD",
+            "No files changed in this commit",
+        ] {
+            assert!(screen(&terminal, text), "{text}");
+        }
+        view.handle_key(key(KeyCode::Down));
+        view.handle_key(key(KeyCode::Down));
+        view.handle_key(key(KeyCode::Char('h')));
+        draw(&mut terminal, &mut view);
+        let rows = terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(50)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>());
+        assert!(
+            rows.into_iter()
+                .any(|row| row.contains("▸ Commit · HEAD") && row.trim_end().ends_with("(0)"))
+        );
+
+        fs::write(root.join("code.rs"), "latest content\n").unwrap();
+        git(root, &["commit", "-qam", "latest commit"]);
+        let mut view = GitView::new(&SessionContext {
+            git_root: Some(root.into()),
+            ..SessionContext::default()
+        });
+        assert_eq!(view.selected().unwrap().path, PathBuf::from("code.rs"));
+        assert_eq!(view.selected().unwrap().group, Group::Commit);
+        let mut wide = Terminal::new(TestBackend::new(100, 14)).unwrap();
+        draw(&mut wide, &mut view);
+        for text in [
+            "No unstaged changes",
+            "No untracked files",
+            "▾ Commit · HEAD",
+            "+latest content",
+        ] {
+            assert!(screen(&wide, text), "{text}");
+        }
     }
 
     #[test]
