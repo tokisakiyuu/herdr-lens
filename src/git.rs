@@ -128,12 +128,16 @@ pub fn changes(root: &Path) -> Result<Vec<Change>> {
     Ok(changes)
 }
 
-pub fn commit(root: &Path, depth: usize) -> Result<Option<Commit>> {
-    let revision = if depth == 0 {
+pub fn commit_revision(depth: usize) -> String {
+    if depth == 0 {
         "HEAD".into()
     } else {
         format!("HEAD~{depth}")
-    };
+    }
+}
+
+pub fn commit(root: &Path, depth: usize) -> Result<Option<Commit>> {
+    let revision = commit_revision(depth);
     let output = command(root)
         .args([
             "rev-parse",

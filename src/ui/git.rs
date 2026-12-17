@@ -601,34 +601,39 @@ impl GitView {
     fn section_title(&self, group: Group, width: usize) -> String {
         let collapsed = self.collapsed.contains(&group);
         let icon = if collapsed { '▸' } else { '▾' };
-        let (title, subject) = match group {
-            Group::Staged => ("Staged".into(), None),
-            Group::Unstaged => ("Unstaged".into(), None),
-            Group::Untracked => ("Untracked".into(), None),
-            Group::Commit => {
-                let commit = self.commit.as_ref().unwrap();
-                (
-                    format!("Commit · {}", commit.short_hash),
-                    Some(&commit.subject),
-                )
-            }
-        };
-        let heading = format!("{icon} {title}");
         let suffix = if collapsed {
-            let count = format!("({})", self.group_changes(group).len());
-            if width <= count.width() + 1 {
-                return count;
-            }
-            format!(" {count}")
+            format!(" ({})", self.group_changes(group).len())
         } else {
             String::new()
         };
         let remaining = width.saturating_sub(suffix.width());
-        let text = if !collapsed && let Some(subject) = subject {
-            format!("{heading} {}", display_text(subject))
-        } else {
-            heading
+        let text = match group {
+            Group::Staged => format!("{icon} Staged"),
+            Group::Unstaged => format!("{icon} Unstaged"),
+            Group::Untracked => format!("{icon} Untracked"),
+            Group::Commit => {
+                let commit = self.commit.as_ref().unwrap();
+                let revision = git::commit_revision(self.commit_depth);
+                let heading = format!("{icon} Commit · {revision}");
+                let with_hash = format!("{heading} · {}", commit.short_hash);
+                let hash_width = with_hash.width();
+                if hash_width <= remaining {
+                    if collapsed || remaining <= hash_width + 1 {
+                        with_hash
+                    } else {
+                        format!("{with_hash} {}", display_text(&commit.subject))
+                    }
+                } else if heading.width() <= remaining {
+                    heading
+                } else {
+                    // In very little space, keep the revision and count before the section name.
+                    return format!("{revision}{suffix}");
+                }
+            }
         };
+        if collapsed && remaining <= 1 {
+            return suffix.trim_start().to_owned();
+        }
         let prefix = theme::wrap_text(&text, remaining, 1)
             .into_iter()
             .next()
@@ -642,7 +647,22 @@ impl GitView {
         }
         let title = self
             .selected()
-            .map(|change| display_text(&change.path.to_string_lossy()))
+            .map(|change| {
+                let path = display_text(&change.path.to_string_lossy());
+                if change.group != Group::Commit {
+                    return path;
+                }
+                let revision = git::commit_revision(self.commit_depth);
+                let suffix = format!(" · {revision}");
+                let width = usize::from(area.width.saturating_sub(2));
+                if width <= suffix.width() {
+                    return revision;
+                }
+                format!(
+                    "{}{suffix}",
+                    theme::elide_left(&path, width - suffix.width())
+                )
+            })
             .unwrap_or_else(|| "Diff".into());
         let fullscreen = self.fullscreen;
         let body = |frame: &mut Frame<'_>| {
@@ -1268,9 +1288,13 @@ mod tests {
         fs::write(root.join("gone.rs"), "root only\n").unwrap();
         git(root, &["add", "."]);
         git(root, &["commit", "-qm", "root revision"]);
+        let middle = original.replace("// old 20\n", "middle line\n");
+        fs::write(&file, &middle).unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "middle revision"]);
         fs::write(
             &file,
-            original
+            middle
                 .replace("// old 3\n", "new beginning\n")
                 .replace("// old 35\n", "new ending\n"),
         )
@@ -1282,7 +1306,7 @@ mod tests {
             git_root: Some(root.into()),
             ..SessionContext::default()
         });
-        let mut terminal = Terminal::new(TestBackend::new(110, 15)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(140, 15)).unwrap();
         let draw = |terminal: &mut Terminal<TestBackend>, view: &mut GitView| {
             terminal
                 .draw(|frame| {
@@ -1291,7 +1315,8 @@ mod tests {
                 .unwrap();
         };
         draw(&mut terminal, &mut view);
-        assert!(screen(&terminal, "latest revision") && screen(&terminal, "+new beginning"));
+        assert!(screen(&terminal, "▾ Commit · HEAD ·") && screen(&terminal, "latest revision"));
+        assert!(screen(&terminal, "code.rs · HEAD") && screen(&terminal, "+new beginning"));
         assert!(matches!(
             view.menu_context(),
             super::super::menu::Context::GitList { history: true, .. }
@@ -1301,7 +1326,17 @@ mod tests {
 
         view.handle_key(key(KeyCode::Char('[')));
         draw(&mut terminal, &mut view);
-        assert!(screen(&terminal, "root revision") && screen(&terminal, "+// old 3"));
+        assert!(screen(&terminal, "▾ Commit · HEAD~1 ·") && screen(&terminal, "middle revision"));
+        assert!(screen(&terminal, "code.rs · HEAD~1") && screen(&terminal, "+middle line"));
+        view.handle_key(key(KeyCode::Enter));
+        draw(&mut terminal, &mut view);
+        assert!(screen(&terminal, "code.rs · HEAD~1"));
+        view.handle_key(key(KeyCode::Esc));
+
+        view.handle_key(key(KeyCode::Char('[')));
+        draw(&mut terminal, &mut view);
+        assert!(screen(&terminal, "▾ Commit · HEAD~2 ·") && screen(&terminal, "root revision"));
+        assert!(screen(&terminal, "code.rs · HEAD~2") && screen(&terminal, "+// old 3"));
         assert_eq!(view.selected().unwrap().path, PathBuf::from("code.rs"));
         view.handle_key(key(KeyCode::Char('<')));
         assert!(view.status().unwrap().contains("No older commit"));
@@ -1312,6 +1347,8 @@ mod tests {
         ));
         assert!(view.detail.is_none());
         view.handle_key(key(KeyCode::Char('>')));
+        assert_eq!(view.commit_depth, 1);
+        view.handle_key(key(KeyCode::Char(']')));
         assert_eq!(view.commit_depth, 0);
         assert!(matches!(
             view.selected_row(),
@@ -1355,6 +1392,8 @@ mod tests {
                 "a long subject that cannot fit in this narrow list",
             ],
         );
+        fs::write(root.join("work.rs"), "committed change\n").unwrap();
+        git(root, &["commit", "-qam", "another revision"]);
         fs::write(root.join("work.rs"), "unstaged change\n").unwrap();
         fs::write(root.join("new.rs"), "staged change\n").unwrap();
         git(root, &["add", "new.rs"]);
@@ -1379,6 +1418,7 @@ mod tests {
             );
             assert!(view.detail.is_none() && view.picture().is_none());
         }
+        view.handle_key(key(KeyCode::Char('[')));
         terminal
             .draw(|frame| {
                 view.draw(frame, frame.area());
@@ -1403,9 +1443,15 @@ mod tests {
         let rendered: String = (0..25)
             .map(|x| terminal.backend().buffer()[(x, commit_row)].symbol())
             .collect();
-        assert!(rendered.trim_end().ends_with("(1)"), "{rendered}");
+        assert!(rendered.contains("▸ Commit · HEAD~1 (1)"), "{rendered}");
         view.mouse(mouse::Action::Click, Position::new(24, commit_row));
         assert!(!view.collapsed.contains(&Group::Commit));
+        terminal
+            .draw(|frame| {
+                view.draw(frame, frame.area());
+            })
+            .unwrap();
+        assert!(screen(&terminal, "▾ Commit · HEAD~1"));
         assert!(matches!(
             view.selected_row(),
             Some(ListRow::Header(Group::Commit))
