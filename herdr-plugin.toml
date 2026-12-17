@@ -1,6 +1,6 @@
 id = "herdr-lens"
 name = "Herdr Lens"
-version = "0.1.0"
+version = "0.1.0-beta"
 min_herdr_version = "0.9.5"
 description = "Agent harness companion: Git diff, syntax-highlighted code & Kitty image preview, and visible session reference extraction"
 platforms = ["linux", "macos"]

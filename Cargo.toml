@@ -1,6 +1,6 @@
 [package]
 name = "herdr-lens"
-version = "0.1.0"
+version = "0.1.0-beta"
 edition = "2024"
 description = "Agent harness companion plugin for Herdr: 1:1 terminal reference spotlight, Git diff & commit history, syntax-highlighted code, Markdown, Kitty image previews, and inline PR-style review comments"
 license = "MIT"
