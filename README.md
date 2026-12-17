@@ -10,6 +10,16 @@
 
 ---
 
+## Demo
+
+### Desktop
+
+https://github.com/user-attachments/assets/54d6ede2-34cb-485b-9f7b-5e703da7d228
+
+### Mobile
+
+https://github.com/user-attachments/assets/80f4e8e8-ea4e-4e68-920c-627ec95a1a39
+
 ## Features
 
 - **Refs spotlight.** Highlight OSC 8 hyperlinks, URLs, and file locations in a borderless 1:1 view of the pane's visible output. Jump straight to a file or line range.
