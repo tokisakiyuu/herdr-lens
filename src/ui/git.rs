@@ -452,18 +452,13 @@ impl GitView {
     }
 
     pub fn status_line(&self, width: usize) -> String {
-        self.selected().map_or_else(String::new, |change| {
-            let path = display_text(&change.path.to_string_lossy());
-            let count = if change.group == Group::Commit {
-                self.group_changes(Group::Commit).len()
-            } else {
-                self.changes.len()
-            };
-            let suffix = format!(" · {count} changes");
-            let width = width.saturating_sub(1);
-            let budget = width.saturating_sub(suffix.width()).max(width.min(12));
-            format!(" {}{suffix}", theme::elide_left(&path, budget))
-        })
+        let Some(commit) = &self.commit else {
+            return String::new();
+        };
+        theme::wrap_text(&format!(" {}", display_text(&commit.subject)), width, 1)
+            .into_iter()
+            .next()
+            .unwrap_or_default()
     }
 
     pub fn status(&self) -> Option<&str> {
@@ -601,13 +596,8 @@ impl GitView {
                 let revision = git::commit_revision(self.commit_depth);
                 let heading = format!("{icon} Commit · {revision}");
                 let with_hash = format!("{heading} · {}", commit.short_hash);
-                let hash_width = with_hash.width();
-                if hash_width <= remaining {
-                    if collapsed || remaining <= hash_width + 1 {
-                        with_hash
-                    } else {
-                        format!("{with_hash} {}", display_text(&commit.subject))
-                    }
+                if with_hash.width() <= remaining {
+                    with_hash
                 } else if heading.width() <= remaining {
                     heading
                 } else {
@@ -1300,7 +1290,8 @@ mod tests {
                 .unwrap();
         };
         draw(&mut terminal, &mut view);
-        assert!(screen(&terminal, "▾ Commit · HEAD ·") && screen(&terminal, "latest revision"));
+        assert!(screen(&terminal, "▾ Commit · HEAD ·"));
+        assert!(!screen(&terminal, "latest revision"));
         assert!(screen(&terminal, "code.rs · HEAD") && screen(&terminal, "+new beginning"));
         assert!(matches!(
             view.menu_context(),
@@ -1311,7 +1302,8 @@ mod tests {
 
         view.handle_key(key(KeyCode::Char('[')));
         draw(&mut terminal, &mut view);
-        assert!(screen(&terminal, "▾ Commit · HEAD~1 ·") && screen(&terminal, "middle revision"));
+        assert!(screen(&terminal, "▾ Commit · HEAD~1 ·"));
+        assert!(!screen(&terminal, "middle revision"));
         assert!(screen(&terminal, "code.rs · HEAD~1") && screen(&terminal, "+middle line"));
         view.handle_key(key(KeyCode::Enter));
         draw(&mut terminal, &mut view);
@@ -1320,7 +1312,8 @@ mod tests {
 
         view.handle_key(key(KeyCode::Char('[')));
         draw(&mut terminal, &mut view);
-        assert!(screen(&terminal, "▾ Commit · HEAD~2 ·") && screen(&terminal, "root revision"));
+        assert!(screen(&terminal, "▾ Commit · HEAD~2 ·"));
+        assert!(!screen(&terminal, "root revision"));
         assert!(screen(&terminal, "code.rs · HEAD~2") && screen(&terminal, "+// old 3"));
         assert_eq!(view.selected().unwrap().path, PathBuf::from("code.rs"));
         view.handle_key(key(KeyCode::Char('<')));

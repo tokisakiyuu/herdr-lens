@@ -1104,6 +1104,69 @@ mod tests {
     }
 
     #[test]
+    fn git_footer_shows_the_commit_subject_with_priority_for_review_and_feedback() {
+        let root = tempfile::tempdir().unwrap();
+        let subject = "Describe the complete commit subject in the footer across the screen";
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(root.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run(&["init", "-q"]);
+        fs::write(root.path().join("code.rs"), "fn main() {}\n").unwrap();
+        let make_app = || {
+            let mut app = refs_app("", root.path());
+            app.overlay.capture.context.git_root = Some(root.path().to_owned());
+            app
+        };
+        let mut empty = make_app();
+        press(&mut empty, KeyCode::Char('2'));
+        assert_eq!(screen(&mut empty).lines().last().unwrap().trim(), "?");
+
+        run(&["add", "code.rs"]);
+        run(&[
+            "-c",
+            "user.name=Rimuru",
+            "-c",
+            "user.email=rimuru@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            subject,
+        ]);
+        let mut app = make_app();
+        for key in ['3', 'a', '2'] {
+            press(&mut app, KeyCode::Char(key));
+        }
+        let wide = screen(&mut app);
+        let footer = wide.lines().last().unwrap();
+        assert!(footer.starts_with(&format!(" {subject}")));
+        assert!(footer.ends_with(" Review 1  ? "));
+        assert!(!footer.contains("code.rs") && !footer.contains(" changes"));
+        assert!(wide.lines().filter(|line| line.contains(subject)).count() == 1);
+
+        let mut narrow = phone();
+        let narrow_screen = phone_draw(&mut app, &mut narrow);
+        let footer = narrow_screen.lines().last().unwrap();
+        assert!(footer.starts_with(" Describe the complete commit"));
+        assert!(footer.contains('…') && footer.ends_with(" Review 1  ? "));
+
+        app.status = Some("Refreshed source pane.".into());
+        let feedback = phone_draw(&mut app, &mut narrow);
+        let footer = feedback.lines().last().unwrap();
+        assert!(footer.starts_with(" Refreshed source pane."));
+        assert!(footer.ends_with(" Review 1  ? "));
+    }
+
+    #[test]
     fn files_status_shows_tree_filter_and_image_metadata() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("code.rs"), "").unwrap();
