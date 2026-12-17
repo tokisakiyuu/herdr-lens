@@ -15,8 +15,10 @@ cp "$root/scripts/build.sh" "$checkout/scripts/"
 printf 'id = "herdr-lens"\nversion = "2.3.4"\n' > "$checkout/herdr-plugin.toml"
 
 export MOCK_STATE="$test_dir" MOCK_RELEASE="$release"
-for tool in awk chmod cp dirname mkdir mktemp mv rm tar; do
-    ln -s "$(command -v "$tool")" "$tools/$tool"
+for tool in awk chmod cp dirname gzip mkdir mktemp mv rm tar; do
+    if command -v "$tool" >/dev/null 2>&1; then
+        ln -s "$(command -v "$tool")" "$tools/$tool"
+    fi
 done
 if command -v sha256sum >/dev/null 2>&1; then
     ln -s "$(command -v sha256sum)" "$tools/sha256sum"
