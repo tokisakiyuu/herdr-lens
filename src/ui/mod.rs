@@ -888,7 +888,6 @@ mod tests {
         for key in [
             KeyCode::Char('3'),
             KeyCode::Char('/'),
-            KeyCode::Char('z'),
             KeyCode::Enter,
             KeyCode::Char('1'),
             KeyCode::Enter,
@@ -947,7 +946,7 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.tab, Tab::Files);
         assert!(screen(&mut app).contains("external.rs:2"));
-        press(&mut app, KeyCode::Char('z'));
+        press(&mut app, KeyCode::Char('e'));
         assert!(screen(&mut app).contains("local preview"));
         press(&mut app, KeyCode::Char('1'));
         press(&mut app, KeyCode::Tab);
@@ -1259,13 +1258,13 @@ mod tests {
             KeyCode::Char('G'),
             KeyCode::Char('v'),
             KeyCode::Char('v'),
-            KeyCode::Char('z'),
+            KeyCode::Char('e'),
             KeyCode::Char('a'),
         ] {
             press(&mut app, code);
         }
         save_comment(&mut app, "whole file");
-        for code in [KeyCode::Char('z'), KeyCode::Up, KeyCode::Char('a')] {
+        for code in [KeyCode::Char('e'), KeyCode::Up, KeyCode::Char('a')] {
             press(&mut app, code);
         }
         let tree = screen(&mut app);
@@ -1485,6 +1484,15 @@ mod tests {
         fs::write(root.path().join("code.rs"), "first\nsecond").unwrap();
         let mut app = refs_app("", root.path());
         press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('z'));
+        assert!(screen(&mut app).contains("Files (1)"));
+
+        press(&mut app, KeyCode::Enter);
+        for key in [KeyCode::Char('z'), KeyCode::Enter] {
+            press(&mut app, key);
+            assert!(!screen(&mut app).contains("Files (1)"));
+        }
+        press(&mut app, KeyCode::Esc);
         assert!(screen(&mut app).contains("Files (1)"));
 
         press(&mut app, KeyCode::Char('e'));

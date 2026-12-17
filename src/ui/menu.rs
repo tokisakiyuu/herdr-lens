@@ -171,7 +171,7 @@ impl Context {
                 selections,
                 visual,
             } => {
-                add(&[("e", Char('e')), ("z", Char('z'))], "Show file tree");
+                add(&[("e", Char('e'))], "Show file tree");
                 add(&[("f", Char('f'))], "Find files");
                 if markdown {
                     add(&[("m", Char('m'))], "Source / Rendered");

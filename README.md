@@ -87,11 +87,11 @@ expanded.
 | Key | Files action |
 | --- | --- |
 | `j` / `k` / `↓` / `↑` | Select a node and preview the file or see a directory summary |
-| `Enter` | Toggle the selected folder |
+| `Enter` | Toggle the selected folder or expand the selected file’s preview |
 | `l` / `→` | Expand a folder or move to its first visible child |
 | `h` / `←` | Collapse an expanded folder or move to its parent |
 | `/` / `f` | Filter paths and expand matching branches. `Enter` confirms, and `Esc` cancels or clears the filter |
-| `Enter` / `z` / `e` | Toggle the selected file’s expanded preview |
+| `e` | Toggle between the file tree and expanded preview |
 | `a` / `c` | Toggle the whole-file reference or open a whole-file comment above its preview |
 | `.` / `r` / `y` | Toggle hidden and ignored files, refresh the tree, or copy the selected absolute path |
 
@@ -119,7 +119,7 @@ the target range and moves the cursor to its first line.
 | `[` / `]` | Jump to the previous or next selection |
 | `a` | Toggle the whole-file reference if nothing is selected. Line selections are already queued |
 | `c` | Comment below the current or only selection. An active visual range locks first. With no selection, comment above the preview |
-| `z` / `e` | Return to the tree and keep the queued review |
+| `e` | Return to the tree and keep the queued review |
 | `Esc` | Cancel the comment editor or visual range first, then clear selections, then return to the tree |
 
 Line selections and comments are queued locally in the current Rimuru

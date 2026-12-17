@@ -750,7 +750,6 @@ impl Files {
                         self.leave();
                     }
                 }
-                KeyCode::Char('z') | KeyCode::Enter => self.leave(),
                 _ => {
                     if let Some(preview) = &mut self.preview {
                         preview.handle_key(key);
@@ -773,7 +772,7 @@ impl Files {
             }
             KeyCode::Right | KeyCode::Char('l') => self.toggle_directory(true),
             KeyCode::Left | KeyCode::Char('h') => self.left(),
-            KeyCode::Enter | KeyCode::Char('z')
+            KeyCode::Enter
                 if key.kind == KeyEventKind::Press
                     && self.selected_node().is_some_and(|node| !node.directory) =>
             {
