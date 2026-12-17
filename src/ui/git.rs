@@ -477,25 +477,26 @@ impl GitView {
         }
     }
 
-    pub fn status_line(&self, width: usize) -> String {
+    pub fn status_line(&self, width: usize) -> (Line<'static>, Option<u16>) {
         if self.fullscreen
-            && let Some(status) = self.scroll.search.status(width)
+            && let Some((status, cursor)) = self.scroll.search.status(width)
         {
-            return status;
+            return (Line::raw(status), cursor);
         }
         if self
             .selected_row()
             .is_none_or(|row| row.group() != Group::Commit)
         {
-            return String::new();
+            return (Line::default(), None);
         }
         let Some(commit) = &self.commit else {
-            return String::new();
+            return (Line::default(), None);
         };
-        theme::wrap_text(&format!(" {}", display_text(&commit.subject)), width, 1)
+        let subject = theme::wrap_text(&format!(" {}", display_text(&commit.subject)), width, 1)
             .into_iter()
             .next()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        (Line::raw(subject), None)
     }
 
     pub fn status(&self) -> Option<&str> {

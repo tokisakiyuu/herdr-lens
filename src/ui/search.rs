@@ -33,6 +33,25 @@ pub(super) enum Action {
     Jump,
 }
 
+pub(super) fn prompt(
+    query: &str,
+    hits: &str,
+    width: usize,
+    editing: bool,
+) -> (String, Option<u16>) {
+    let suffix = format!(" · {hits}");
+    let suffix = if editing && width <= suffix.width() + 2 {
+        ""
+    } else {
+        suffix.as_str()
+    };
+    let reserved = suffix.width().max(usize::from(editing));
+    let available = width.saturating_sub(reserved + 2);
+    let prefix = format!(" /{}", theme::elide_left(query, available));
+    let cursor = (editing && width > 0).then(|| prefix.width().min(width - 1) as u16);
+    (format!("{prefix}{suffix}"), cursor)
+}
+
 impl Search {
     pub fn has_matches(&self) -> bool {
         !self.hits.is_empty()
@@ -163,19 +182,17 @@ impl Search {
         }
     }
 
-    pub fn status(&self, width: usize) -> Option<String> {
+    pub fn status(&self, width: usize) -> Option<(String, Option<u16>)> {
         if !self.is_active() {
             return None;
         }
         let count = self.hits.len();
-        let suffix = format!(
-            " · {}/{count}",
-            if count == 0 { 0 } else { self.current + 1 }
-        );
-        let available = width.saturating_sub(suffix.width() + 2);
-        Some(format!(
-            " /{}{suffix}",
-            theme::elide_left(&self.query, available)
+        let current = if count == 0 { 0 } else { self.current + 1 };
+        Some(prompt(
+            &self.query,
+            &format!("{current}/{count}"),
+            width,
+            self.editing,
         ))
     }
 
@@ -254,7 +271,7 @@ mod tests {
         };
         let rows = ["é.a", "É.A and é.a", "éza"];
         search.rebuild(rows);
-        assert_eq!(search.status(40).as_deref(), Some(" /é.a · 2/3"));
+        assert_eq!(search.status(40), Some((" /é.a · 2/3".into(), None)));
         search.step(1, true);
         assert_eq!(search.current, 2);
         search.step(1, true);
@@ -264,7 +281,7 @@ mod tests {
 
         search.query = "É.A".into();
         search.rebuild(rows);
-        assert_eq!(search.status(40).as_deref(), Some(" /É.A · 1/1"));
+        assert_eq!(search.status(40), Some((" /É.A · 1/1".into(), None)));
         assert_eq!(search.active_row(), Some(1));
     }
 

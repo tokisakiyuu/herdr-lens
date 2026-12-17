@@ -787,11 +787,11 @@ impl App {
         let right_width = right.width().min(usize::from(footer.width)) as u16;
         let split = footer.width - right_width;
         let left_width = split.saturating_sub(1);
-        let (left, image_area) = if self.tab == Tab::Files {
+        let ((left, cursor), image_area) = if self.tab == Tab::Files {
             let files = self.files.as_mut().unwrap();
             let image_area = files.draw(frame, body);
             let left = match self.status.as_deref().or(files.status()) {
-                Some(notice) => status_notice(notice),
+                Some(notice) => (status_notice(notice), None),
                 None => files.status_line(usize::from(left_width)),
             };
             (left, image_area)
@@ -799,8 +799,8 @@ impl App {
             let git = self.git.as_mut().unwrap();
             let image_area = git.draw(frame, body);
             let left = match self.status.as_deref().or(git.status()) {
-                Some(notice) => status_notice(notice),
-                None => Line::raw(git.status_line(usize::from(left_width))),
+                Some(notice) => (status_notice(notice), None),
+                None => git.status_line(usize::from(left_width)),
             };
             (left, image_area)
         };
@@ -811,6 +811,9 @@ impl App {
                 ..footer
             },
         );
+        if let Some(column) = cursor.filter(|_| footer.height > 0) {
+            frame.set_cursor_position(Position::new(footer.x + column, footer.y));
+        }
         let right_area = Rect::new(footer.x + split, footer.y, right_width, footer.height);
         let actions = [
             ChromeAction::ReviewQueue,
@@ -1303,6 +1306,77 @@ mod tests {
     }
 
     #[test]
+    fn native_cursor_follows_search_input_in_files_tree_preview_and_git_diff() {
+        let root = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new("git")
+            .current_dir(root.path())
+            .args(["init", "-q"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let path = root.path().join("README.md");
+        fs::write(&path, "# 中文 search\n").unwrap();
+        let mut app = refs_app("", root.path());
+        app.overlay.capture.context.git_root = Some(root.path().to_owned());
+        let mut terminal = phone();
+
+        press(&mut app, KeyCode::Char('3'));
+        for ch in "/中文".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        phone_draw(&mut app, &mut terminal);
+        assert_eq!(
+            terminal.get_cursor_position().unwrap(),
+            Position::new(6, 31)
+        );
+        press(&mut app, KeyCode::Esc);
+
+        app.open_file(path, FileLocation::default());
+        for markdown in [true, false] {
+            if !markdown {
+                press(&mut app, KeyCode::Char('m'));
+            }
+            for ch in "/中文".chars() {
+                press(&mut app, KeyCode::Char(ch));
+            }
+            phone_draw(&mut app, &mut terminal);
+            assert_eq!(
+                terminal.get_cursor_position().unwrap(),
+                Position::new(6, 31)
+            );
+            press(&mut app, KeyCode::Esc);
+        }
+
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Enter);
+        phone_draw(&mut app, &mut terminal);
+        for ch in "/中文".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        phone_draw(&mut app, &mut terminal);
+        assert_eq!(
+            terminal.get_cursor_position().unwrap(),
+            Position::new(6, 31)
+        );
+        for _ in 0..30 {
+            press(&mut app, KeyCode::Char('界'));
+        }
+        let clipped = phone_draw(&mut app, &mut terminal);
+        assert!(clipped.lines().last().unwrap().starts_with(" /…"));
+        let cursor = terminal.get_cursor_position().unwrap();
+        assert_eq!(cursor, Position::new(39, 31));
+        assert_eq!(
+            terminal.backend().buffer()[(cursor.x + 1, cursor.y)].symbol(),
+            "·"
+        );
+
+        press(&mut app, KeyCode::Enter);
+        terminal.set_cursor_position(Position::new(1, 1)).unwrap();
+        assert!(phone_draw(&mut app, &mut terminal).contains(" · 0/0"));
+        assert_eq!(terminal.get_cursor_position().unwrap(), Position::new(1, 1));
+    }
+
+    #[test]
     fn expanded_source_search_captures_text_jumps_and_clears_before_review_selections() {
         let root = tempfile::tempdir().unwrap();
         let source = format!(
@@ -1527,7 +1601,9 @@ mod tests {
         assert!(screen(&mut app).contains("Selections are queued"));
 
         press(&mut app, KeyCode::Char('c'));
-        let editing = screen(&mut app);
+        let mut terminal = phone();
+        let editing = phone_draw(&mut app, &mut terminal);
+        let start = terminal.get_cursor_position().unwrap();
         let rows: Vec<_> = editing.lines().collect();
         let anchor = rows
             .iter()
@@ -1538,7 +1614,16 @@ mod tests {
             "{editing}"
         );
         assert!(rows[anchor + 5].contains("4  fourth"), "{editing}");
+        assert_eq!(usize::from(start.y), anchor + 2);
         press(&mut app, KeyCode::Char('舍'));
+        phone_draw(&mut app, &mut terminal);
+        assert_eq!(
+            terminal.get_cursor_position().unwrap(),
+            Position::new(start.x + 2, start.y)
+        );
+        press(&mut app, KeyCode::Left);
+        phone_draw(&mut app, &mut terminal);
+        assert_eq!(terminal.get_cursor_position().unwrap(), start);
         press(&mut app, KeyCode::Esc);
         assert!(!app.files.as_ref().unwrap().editing_comment());
 

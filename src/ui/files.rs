@@ -842,23 +842,26 @@ impl Files {
         }
     }
 
-    pub fn status_line(&self, width: usize) -> Line<'static> {
-        if let Some(status) = self
+    pub fn status_line(&self, width: usize) -> (Line<'static>, Option<u16>) {
+        if let Some((status, cursor)) = self
             .preview_search()
             .and_then(|search| search.status(width))
         {
-            return Line::styled(status, Style::new().fg(theme::AMBER));
+            return (Line::styled(status, Style::new().fg(theme::AMBER)), cursor);
         }
         if !self.fullscreen {
             let total = self.tree.file_count;
-            let text = if self.editing_search() || !self.query.is_empty() {
-                format!(
-                    " /{} · {}/{}",
-                    display_text(&self.query),
-                    self.visible_file_count(),
-                    total
-                )
-            } else if let Some(path) = self.selected_relative() {
+            if self.editing_search() || !self.query.is_empty() {
+                let hits = format!("{}/{total}", self.visible_file_count());
+                let (text, cursor) = super::search::prompt(
+                    &display_text(&self.query),
+                    &hits,
+                    width,
+                    self.editing_search(),
+                );
+                return (Line::raw(text), cursor);
+            }
+            let text = if let Some(path) = self.selected_relative() {
                 let suffix = format!(" · {total} files");
                 let path = display_text(&path.to_string_lossy());
                 format!(
@@ -868,7 +871,7 @@ impl Files {
             } else {
                 format!(" {total} files")
             };
-            return Line::raw(text);
+            return (Line::raw(text), None);
         }
 
         let mut spans = Vec::new();
@@ -912,7 +915,7 @@ impl Files {
             )));
         }
         spans.push(Span::raw(tail));
-        Line::from(spans)
+        (Line::from(spans), None)
     }
 
     fn visible_file_count(&self) -> usize {

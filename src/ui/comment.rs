@@ -3,7 +3,7 @@ use std::path::Path;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Position, Rect},
     style::Style,
     text::Line,
     widgets::{Block, BorderType, Padding, Paragraph, Wrap},
@@ -146,6 +146,9 @@ impl Comment {
     }
 
     fn draw_input(&self, frame: &mut Frame, input: Rect) {
+        if input.is_empty() {
+            return;
+        }
         theme::paint(frame, input, theme::BAR);
         let column = self.input[..self.cursor].width();
         let hidden = column.saturating_sub(usize::from(input.width - 1));
@@ -159,7 +162,10 @@ impl Comment {
             start = index + grapheme.len();
         }
         frame.render_widget(Line::raw(&self.input[start..]), input);
-        frame.set_cursor_position((input.x + column.saturating_sub(offset) as u16, input.y));
+        let visible_column = self.input[start..self.cursor]
+            .width()
+            .min(usize::from(input.width - 1));
+        frame.set_cursor_position(Position::new(input.x + visible_column as u16, input.y));
     }
 }
 
@@ -407,6 +413,18 @@ mod tests {
             .collect();
         assert!(screen.contains("Comment · [example.rs:7-9]"));
         assert!(screen.contains('中'));
+        assert_eq!(terminal.get_cursor_position().unwrap(), Position::new(8, 1));
+        comment.handle_key(key(KeyCode::Left));
+        terminal
+            .draw(|frame| comment.draw(frame, frame.area()))
+            .unwrap();
+        assert_eq!(terminal.get_cursor_position().unwrap(), Position::new(7, 1));
+        comment.handle_key(key(KeyCode::End));
+        terminal.backend_mut().resize(7, 9);
+        terminal
+            .draw(|frame| comment.draw(frame, frame.area()))
+            .unwrap();
+        assert_eq!(terminal.get_cursor_position().unwrap(), Position::new(3, 1));
 
         let outcome = comment.handle_key(key(KeyCode::Enter));
         assert!(matches!(outcome, Outcome::Saved(text) if text == "A你中!"));
