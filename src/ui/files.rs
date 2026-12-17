@@ -878,7 +878,7 @@ impl Files {
                 .root
                 .as_ref()
                 .and_then(|root| path.strip_prefix(root).ok())
-                .unwrap_or_else(|| path.file_name().map_or(path.as_path(), Path::new));
+                .unwrap_or(path.as_path());
             let path = display_text(&relative.to_string_lossy());
             let used = spans.iter().map(Span::width).sum::<usize>() + tail.width();
             spans.push(Span::raw(format!(

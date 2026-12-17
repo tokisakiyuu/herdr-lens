@@ -946,7 +946,11 @@ mod tests {
     fn opens_external_files_images_and_directories_from_refs() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        let code = outside.path().join("external.rs");
+        let external_config = outside
+            .path()
+            .join("external-project-with-a-long-directory-name");
+        fs::create_dir(&external_config).unwrap();
+        let code = external_config.join("external.rs");
         let image = outside.path().join("image.png");
         fs::write(&code, "first\nsecond\nthird\n").unwrap();
         fs::write(root.path().join("local.rs"), "local preview").unwrap();
@@ -963,6 +967,28 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.tab, Tab::Files);
         assert!(screen(&mut app).contains("external.rs:2"));
+        let absolute = code.canonicalize().unwrap();
+        let absolute = absolute.to_string_lossy();
+        let width = (absolute.width() + 40).max(100) as u16;
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                app.draw(frame);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let footer: String = (0..width).map(|x| buffer[(x, 19)].symbol()).collect();
+        assert!(
+            footer.starts_with(&format!(" {absolute} · Ln 2/3")),
+            "{footer}"
+        );
+
+        let narrowed = phone_draw(&mut app, &mut phone());
+        let footer = narrowed.lines().last().unwrap();
+        assert!(
+            footer.starts_with(" …") && footer.contains("external.rs · Ln 2/3"),
+            "{footer}"
+        );
         press(&mut app, KeyCode::Char('e'));
         assert!(screen(&mut app).contains("local preview"));
         press(&mut app, KeyCode::Char('1'));
