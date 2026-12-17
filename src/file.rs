@@ -1,3 +1,5 @@
+//! Shared file classification and text decoding limits for previews.
+
 use std::path::Path;
 
 use image::ImageFormat;

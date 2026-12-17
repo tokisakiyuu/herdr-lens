@@ -1,3 +1,5 @@
+//! Kitty image encoding, cell-based placement, and cleanup across frames.
+
 use std::{
     io::{self, Cursor, Write},
     sync::atomic::{AtomicU32, Ordering},
@@ -123,6 +125,8 @@ struct CellPixels {
 
 impl CellPixels {
     fn measure() -> Self {
+        // Fit in pixel space because character cells are rarely square. Use an 8×16
+        // estimate when the terminal supplies only rows and columns.
         if let Ok(size) = window_size()
             && size.columns > 0
             && size.rows > 0
@@ -192,6 +196,8 @@ impl<W: Write> KittyOutput<W> {
 
     pub fn clear(&mut self) -> io::Result<()> {
         if let Some(active) = self.active {
+            // Kitty placements outlive text redraws. Delete visible placements on view
+            // changes, modal entry, resize, and teardown before replacing the frame's image.
             self.writer.write_all(clear_sequence())?;
             // Release the pixel data retained by the lowercase delete command.
             write!(self.writer, "\x1b_Ga=d,d=I,i={},q=2\x1b\\", active.id)?;
@@ -215,6 +221,7 @@ fn clear_sequence() -> &'static [u8] {
 fn transmission(png: &[u8], cols: u16, rows: u16, id: u32) -> Vec<u8> {
     let encoded = STANDARD.encode(png);
     let mut result = Vec::new();
+    // The 4096-byte Kitty limit applies to the base64 payload in each chunk.
     let mut chunks = encoded.as_bytes().chunks(CHUNK_SIZE).peekable();
     let mut first = true;
     while let Some(chunk) = chunks.next() {

@@ -2,6 +2,14 @@
 name = "herdr-lens"
 version = "0.1.0"
 edition = "2024"
+description = "Agent harness companion plugin for Herdr: 1:1 terminal reference spotlight, Git diff & commit history, syntax-highlighted code, Markdown, Kitty image previews, and inline PR-style review comments"
+license = "MIT"
+repository = "https://github.com/tokisakiyuu/herdr-lens"
+homepage = "https://github.com/tokisakiyuu/herdr-lens"
+
+# The release uses the repository URL as its homepage.
+[lints.cargo]
+redundant_homepage = "allow"
 
 [dependencies]
 base64 = "0.22"

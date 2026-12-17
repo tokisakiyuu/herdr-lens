@@ -1,3 +1,5 @@
+//! Source pane metadata and filesystem-based Git repository discovery.
+
 use std::{
     ffi::OsStr,
     fs,

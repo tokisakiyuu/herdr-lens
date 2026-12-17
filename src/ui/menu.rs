@@ -1,3 +1,5 @@
+//! Context-sensitive shortcut descriptions and hit targets for the floating menu.
+
 use std::borrow::Cow;
 
 use crossterm::event::KeyCode;

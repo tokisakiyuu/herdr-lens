@@ -1,3 +1,5 @@
+//! Inline review editor and transfer of review drafts to the source agent pane.
+
 use std::path::Path;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -256,8 +258,8 @@ fn paste_to_agent(
         "pane.send_input",
         serde_json::json!({ "pane_id": pane, "text": text }),
     )?;
-    // Agents may trim a paste's trailing newlines. Add them as input keys
-    // after the paste has been accepted.
+    // Agent editors can trim trailing newlines during bracketed paste. Send two
+    // Shift+Enter keys after the paste so the user can append text to the draft.
     request(
         "pane.send_input",
         serde_json::json!({ "pane_id": pane, "keys": ["shift+enter", "shift+enter"] }),

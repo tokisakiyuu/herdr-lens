@@ -1,3 +1,5 @@
+//! Typed requests to Herdr's local socket API for pane capture and review paste.
+
 use std::{
     env,
     io::{BufRead, BufReader, Write},
@@ -32,6 +34,8 @@ impl Socket {
     }
 
     pub fn request<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T> {
+        // Direct requests avoid spawning a CLI process. Bound I/O so an unresponsive
+        // socket does not block opening the overlay or pasting a review indefinitely.
         let mut stream = UnixStream::connect(&self.0)?;
         let timeout = Some(Duration::from_secs(3));
         stream.set_read_timeout(timeout)?;

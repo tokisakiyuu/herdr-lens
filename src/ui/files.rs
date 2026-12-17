@@ -1,3 +1,5 @@
+//! Filterable project tree, file previews, and the per-file review queue.
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io,

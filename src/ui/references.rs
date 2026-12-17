@@ -1,3 +1,5 @@
+//! Coordinate-preserving snapshot view with selectable highlights, a drawer, and target tooltips.
+
 use std::{
     env,
     ffi::OsString,

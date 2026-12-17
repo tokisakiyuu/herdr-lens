@@ -1,3 +1,5 @@
+//! Incremental smart-case preview search, match navigation, and highlight styling.
+
 use std::{borrow::Cow, ops::Range};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};

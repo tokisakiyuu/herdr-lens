@@ -1,3 +1,5 @@
+//! Extraction and resolution of OSC 8 links, URLs, and file locations from visible cells.
+
 use std::{
     env,
     fmt::{self, Display, Formatter},

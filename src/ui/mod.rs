@@ -1,3 +1,5 @@
+//! Overlay event loop, shared keyboard and mouse routing, and view composition.
+
 mod comment;
 mod files;
 mod git;
@@ -305,6 +307,8 @@ impl App {
         true
     }
 
+    // terminal session observe supplies OSC 8 targets that the initial ANSI read omits.
+    // Run it off-thread so the overlay can draw and accept input on the first frame.
     fn start_osc8_capture(&self) -> Option<mpsc::Receiver<snapshot::Snapshot>> {
         if !self.overlay.enrich_osc8 {
             return None;

@@ -1,6 +1,10 @@
+//! Projection between preview rows and a display that includes inline review cards.
+
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+/// Inserts variable-height cards into the viewport coordinate space while keeping
+/// content row indices stable for navigation, line numbers, and review anchors.
 pub(super) struct Projection {
     pub cards: Vec<Card>,
     pub len: usize,

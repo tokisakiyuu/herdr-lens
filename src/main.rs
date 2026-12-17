@@ -1,3 +1,5 @@
+//! Herdr Lens CLI and overlay lifecycle, from the focused pane to the TUI process.
+
 mod context;
 mod file;
 mod git;
@@ -207,6 +209,7 @@ fn toggle_overlay(
     state_dir: PathBuf,
     tab: ui::Tab,
 ) -> Result<()> {
+    // The socket snapshot supplies pane identity, context, and geometry without CLI startup.
     let socket = herdr::Socket::from_env();
     let session = socket
         .as_ref()
@@ -230,6 +233,8 @@ fn toggle_overlay(
         },
     };
     let layouts = &session.layouts;
+    // Reinvoking the action on Lens closes it. Remove old overlays only in the source tab
+    // so each tab keeps its own overlay lifecycle.
     let mut closed_stale = false;
     match overlay_action(&session.panes, pane)? {
         OverlayAction::Close(overlay) => return close_overlay(binary, overlay),
@@ -252,6 +257,8 @@ fn toggle_overlay(
     } else {
         layouts.iter().find_map(|layout| layout.size_for(pane))
     };
+    // Open on the fast pane.read frame. The overlay can observe OSC 8 targets in the
+    // background. If the socket capture fails, observe synchronously for the first frame.
     let initial = socket
         .as_ref()
         .zip(size)

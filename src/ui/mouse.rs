@@ -1,3 +1,5 @@
+//! Terminal mouse event normalization, drag gestures, and scrollable list hit testing.
+
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,

@@ -1,3 +1,5 @@
+//! Git status, first-parent commit history, and parsed unified diffs.
+
 use std::{
     collections::HashMap,
     ffi::OsStr,

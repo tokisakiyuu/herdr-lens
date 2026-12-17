@@ -1,3 +1,5 @@
+//! Syntax-highlighted source and rendered Markdown previews with line selections and inline review.
+
 use std::{
     borrow::Cow,
     ops::{Range, RangeInclusive},
@@ -468,6 +470,8 @@ impl TextPreview {
         }
     }
 
+    // Keep the cursor and selections on source rows. Saved cards and the editor occupy
+    // additional viewport rows without shifting the references sent to the agent.
     fn projection(&self) -> Projection {
         Projection::new(
             self.display_len(),

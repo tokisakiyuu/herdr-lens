@@ -1,3 +1,5 @@
+//! ANSI and observed terminal capture with display-cell coordinates and hyperlink state.
+
 use std::{
     collections::HashMap,
     ffi::OsStr,
@@ -262,6 +264,8 @@ impl PaneLayout {
     pub fn size_for(&self, pane: &str) -> Option<(u16, u16)> {
         let entry = self.panes.iter().find(|entry| entry.pane_id == pane)?;
         let focused = entry.focused == Some(true) || self.focused_pane_id.as_deref() == Some(pane);
+        // Split rectangles retain their unzoomed sizes. The focused zoomed pane fills
+        // the layout area, which is the grid the overlay must align with.
         let viewport = if self.zoomed && focused {
             &self.area
         } else {

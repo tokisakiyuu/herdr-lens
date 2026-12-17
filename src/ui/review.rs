@@ -1,3 +1,5 @@
+//! Global review queue overlay and navigation to queued files and ranges.
+
 use std::path::Path;
 
 use ratatui::{

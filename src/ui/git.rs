@@ -1,3 +1,5 @@
+//! Git change groups, commit navigation, and an interactive diff preview.
+
 use std::{borrow::Cow, collections::BTreeSet, io, path::PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};

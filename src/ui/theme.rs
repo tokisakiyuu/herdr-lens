@@ -1,3 +1,5 @@
+//! Shared palette and layout helpers for Unicode-safe terminal rendering.
+
 use ratatui::{
     Frame,
     buffer::{Buffer, CellDiffOption, CellWidth},
@@ -37,6 +39,8 @@ pub fn paint(frame: &mut Frame, area: Rect, background: Color) {
     if area.is_empty() {
         return;
     }
+    // A CJK character or emoji can straddle either overlay edge. Clear outside
+    // cells covered by that glyph before replacing the cells inside the rectangle.
     clear_crossing_glyphs(frame.buffer_mut(), area);
     frame.render_widget(Clear, area);
     frame

@@ -1,3 +1,5 @@
+//! File preview dispatch and shared rendering for text and images.
+
 mod kitty;
 mod markdown;
 mod rows;

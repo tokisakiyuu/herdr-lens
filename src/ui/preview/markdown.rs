@@ -1,3 +1,5 @@
+//! Markdown rendering with source line ranges for navigation and review anchors.
+
 use std::{
     ops::{Range, RangeInclusive},
     path::Path,
@@ -88,6 +90,8 @@ impl Markdown {
         let options =
             Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
         let mut document = Builder::default();
+        // Event byte ranges map through the source line offsets before layout or
+        // wrapping, so reviews selected in rendered Markdown cite the original file.
         for (event, offsets) in Parser::new_ext(source, options).into_offset_iter() {
             document.event(event, offsets, starts);
         }
