@@ -159,16 +159,20 @@ impl App {
                     pending = None;
                 }
                 if let Some(receive) = &pending {
-                    if !event::poll(Duration::from_millis(16))? {
-                        match receive.try_recv() {
-                            Ok(frame) => {
-                                pending = None;
-                                self.enrich_osc8(frame, interacted);
-                                continue 'render;
-                            }
-                            Err(mpsc::TryRecvError::Disconnected) => pending = None,
-                            Err(mpsc::TryRecvError::Empty) => {}
+                    match receive.try_recv() {
+                        Ok(frame) => {
+                            pending = None;
+                            self.enrich_osc8(frame, interacted);
+                            continue 'render;
                         }
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            pending = None;
+                            self.overlay.enrich_osc8 = false;
+                            continue 'render;
+                        }
+                        Err(mpsc::TryRecvError::Empty) => {}
+                    }
+                    if !event::poll(Duration::from_millis(16))? {
                         continue;
                     }
                 } else if self.tab == Tab::Refs
@@ -311,6 +315,7 @@ impl App {
     }
 
     fn enrich_osc8(&mut self, frame: snapshot::Snapshot, interacted: bool) {
+        self.overlay.enrich_osc8 = false;
         if frame.size() == self.overlay.capture.snapshot.size() {
             self.overlay.capture.snapshot = frame;
             self.refs.enrich(&self.overlay.capture, interacted);
@@ -570,12 +575,16 @@ impl App {
             if area.is_empty() {
                 return None;
             }
+            self.refs.focus_initial(area);
             let hud_y = if self.refs.cursor().is_none_or(|position| position.y < 2) {
                 area.bottom() - 1
             } else {
                 area.y
             };
             self.refs.draw(frame, area, &self.overlay.capture, hud_y);
+            if !self.overlay.enrich_osc8 {
+                self.refs.draw_empty_state(frame, area);
+            }
             self.draw_hud(frame, area, hud_y);
             None
         } else {
@@ -1825,6 +1834,8 @@ mod tests {
         source.push_str("\x1b[12;1HTOP-MARK");
         let mut app = refs_app_with_height(&source, &root.path().canonicalize().unwrap(), 32);
         let mut terminal = phone();
+        phone_draw(&mut app, &mut terminal);
+        click(&mut app, Position::ORIGIN);
         press(&mut app, KeyCode::Char('v'));
         let screen = phone_draw(&mut app, &mut terminal);
         let (title_row, title) = screen
@@ -2309,6 +2320,8 @@ mod tests {
             &root.path().canonicalize().unwrap(),
         );
         screen(&mut app);
+        press(&mut app, KeyCode::BackTab);
+        screen(&mut app);
         click(&mut app, Position::new(90, 0));
         assert_eq!(app.refs.cursor(), Some(Position::ORIGIN));
         screen(&mut app);
@@ -2511,6 +2524,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\r\n");
         let mut app = refs_app(&source, &root.path().canonicalize().unwrap());
+        screen(&mut app);
+        click(&mut app, Position::ORIGIN);
         press(&mut app, KeyCode::Char('v'));
         screen(&mut app);
         let cursor = app.refs.cursor();
@@ -2561,6 +2576,94 @@ mod tests {
                 Ok(())
             })
         );
+    }
+
+    #[test]
+    fn refs_first_draw_selects_the_center_and_uses_the_actual_viewport() {
+        let root = tempfile::tempdir().unwrap();
+        let source =
+            "\x1b[2;41Hhttps://top.test\x1b[11;41Hhttps://mid.test\x1b[20;41Hhttps://end.test";
+        let mut app = refs_app_with_height(source, root.path(), 24);
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                app.draw(frame);
+            })
+            .unwrap();
+        assert_eq!(app.refs.cursor(), Some(Position::new(40, 10)));
+        assert_eq!(terminal.backend().buffer()[(40, 10)].bg, theme::SELECTED);
+
+        let mut clipped = refs_app_with_height(source, root.path(), 24);
+        let mut terminal = Terminal::new(TestBackend::new(50, 4)).unwrap();
+        terminal
+            .draw(|frame| {
+                clipped.draw(frame);
+            })
+            .unwrap();
+        assert_eq!(clipped.refs.cursor(), Some(Position::new(40, 1)));
+
+        let mut offscreen = refs_app_with_height(source, root.path(), 24);
+        let mut terminal = Terminal::new(TestBackend::new(35, 4)).unwrap();
+        terminal
+            .draw(|frame| {
+                offscreen.draw(frame);
+            })
+            .unwrap();
+        assert_eq!(offscreen.refs.cursor(), Some(Position::new(40, 1)));
+    }
+
+    #[test]
+    fn refs_empty_capsule_waits_for_osc8_and_hides_behind_the_drawer() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = refs_app_with_height("ordinary output", root.path(), 20);
+        app.overlay.enrich_osc8 = true;
+        let pending = screen(&mut app);
+        assert!(!pending.contains("No links or paths"));
+        assert_eq!(app.refs.cursor(), None);
+
+        app.enrich_osc8(parse_frame(240, 20, "ordinary output").unwrap(), false);
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                app.draw(frame);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let expected = " No links or paths found in visible pane ";
+        let start = (100 - expected.width()) / 2;
+        let capsule = &buffer.content()[1000 + start..1000 + start + expected.width()];
+        assert_eq!(
+            capsule.iter().map(|cell| cell.symbol()).collect::<String>(),
+            expected
+        );
+        assert!(capsule.iter().all(|cell| cell.bg == theme::MODAL));
+        assert_eq!(buffer[(start as u16 - 1, 10)].bg, Color::Reset);
+
+        press(&mut app, KeyCode::Char('v'));
+        assert!(!screen(&mut app).contains("No links or paths"));
+        press(&mut app, KeyCode::Char('v'));
+        assert!(screen(&mut app).contains(expected));
+    }
+
+    #[test]
+    fn osc8_enrichment_recenters_an_idle_view_with_existing_references() {
+        let root = tempfile::tempdir().unwrap();
+        let source = "\x1b[2;41Hhttps://top.test\x1b[20;41Hhttps://end.test";
+        let mut app = refs_app_with_height(source, root.path(), 20);
+        app.overlay.enrich_osc8 = true;
+        screen(&mut app);
+        assert_eq!(app.refs.cursor(), Some(Position::new(40, 1)));
+
+        let enhanced = format!("{source}\x1b[11;49H\x1b]8;;https://mid.test\x07LINK\x1b]8;;\x07");
+        app.enrich_osc8(parse_frame(240, 20, &enhanced).unwrap(), false);
+        screen(&mut app);
+        assert_eq!(app.refs.cursor(), Some(Position::new(48, 10)));
+
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.refs.cursor(), Some(Position::new(40, 19)));
+        app.enrich_osc8(parse_frame(240, 20, &enhanced).unwrap(), true);
+        screen(&mut app);
+        assert_eq!(app.refs.cursor(), Some(Position::new(40, 19)));
     }
 
     #[test]

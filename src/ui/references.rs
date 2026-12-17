@@ -43,6 +43,7 @@ pub struct References {
     entries: Vec<(usize, usize)>,
     list: ListState,
     selected: Option<usize>,
+    center_on_draw: bool,
     show_list: bool,
     list_focused: bool,
     browser_access: BrowserAccess,
@@ -82,6 +83,7 @@ impl References {
             entries,
             list: ListState::default(),
             selected: None,
+            center_on_draw: true,
             show_list: false,
             list_focused: false,
             snapshot_area: Rect::default(),
@@ -103,6 +105,7 @@ impl References {
         let mut next = Self::new(capture);
         next.show_list = self.show_list;
         next.list_focused = self.list_focused;
+        next.center_on_draw = self.center_on_draw;
         if let Some(index) = selected.and_then(|target| {
             next.occurrences
                 .iter()
@@ -118,7 +121,7 @@ impl References {
         next.show_list = self.show_list;
         next.list_focused = self.list_focused;
         next.browser_access = self.browser_access;
-        if let Some(previous) = self.current() {
+        if interacted && let Some(previous) = self.current() {
             let index = next
                 .occurrences
                 .iter()
@@ -137,10 +140,58 @@ impl References {
             }
         }
         if interacted {
+            next.center_on_draw = self.center_on_draw;
             next.list_hit = std::mem::take(&mut self.list_hit);
             next.drawer_state = self.drawer_state;
         }
         *self = next;
+    }
+
+    pub fn focus_initial(&mut self, area: Rect) {
+        if area.is_empty() || !std::mem::take(&mut self.center_on_draw) {
+            return;
+        }
+        let closest = self
+            .occurrences
+            .iter()
+            .enumerate()
+            .filter(|(_, reference)| {
+                reference.y < area.height && reference.columns.start < area.width
+            })
+            .min_by_key(|(_, reference)| {
+                // Double the coordinates to preserve half-column midpoints.
+                let end = reference.columns.end.min(area.width);
+                let dx =
+                    i64::from(reference.columns.start) + i64::from(end) - i64::from(area.width);
+                let dy = 2 * (2 * i64::from(reference.y) - i64::from(area.height));
+                dx * dx + dy * dy
+            });
+        if let Some((index, _)) = closest {
+            self.jump_to(index);
+        } else if !self.occurrences.is_empty() {
+            self.jump_to(0);
+        }
+    }
+
+    pub fn draw_empty_state(&self, frame: &mut Frame, area: Rect) {
+        if self.show_list || !self.occurrences.is_empty() || area.is_empty() {
+            return;
+        }
+        let message = " No links or paths found in visible pane ";
+        let label = if message.width() <= usize::from(area.width) {
+            message
+        } else {
+            " No links or paths found "
+        };
+        let width = (label.width() as u16).min(area.width);
+        let capsule = Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + area.height / 2,
+            width,
+            1,
+        );
+        theme::paint(frame, capsule, theme::MODAL);
+        frame.render_widget(Line::styled(label, Style::new().fg(theme::TEXT)), capsule);
     }
 
     pub fn cursor(&self) -> Option<Position> {
@@ -288,6 +339,7 @@ impl References {
     }
 
     fn navigate(&mut self, backward: bool) {
+        self.center_on_draw = false;
         if self.list_focused {
             self.step_list(backward);
         } else if let Some(index) = self.selected {
