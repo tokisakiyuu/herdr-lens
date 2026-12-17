@@ -14,7 +14,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::{
     context::SessionContext,
     copy_target,
-    git::{self, Change, Content, Diff, Group, LineKind, Stats},
+    git::{self, Change, Content, Diff, DiffLine, Group, LineKind, Stats},
     refs::FileLocation,
 };
 
@@ -119,7 +119,7 @@ impl GitView {
 
     pub fn leave(&mut self) {
         self.fullscreen = false;
-        self.scroll.drag = None;
+        self.scroll.cancel_click();
         self.notice = None;
     }
 
@@ -154,12 +154,22 @@ impl GitView {
                 Ok(Content::Message(message)) => Detail::Message(message.into()),
                 Err(error) => Detail::Message(error.to_string()),
             });
+        if let Some(Detail::Patch(diff)) = &self.detail {
+            self.scroll = DiffScroll::new(diff);
+        }
     }
 
-    pub fn mouse(&mut self, action: mouse::Action, at: Position) {
+    pub fn mouse(&mut self, action: mouse::Action, at: Position) -> bool {
         if action == mouse::Action::Release {
-            self.scroll.drag = None;
-            return;
+            let open = self.scroll.open_on_release
+                && self.scroll.row_at(at) == Some(self.scroll.cursor)
+                && self
+                    .scroll
+                    .drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.gesture == mouse::Gesture::Pending);
+            self.scroll.cancel_click();
+            return open;
         }
         if action == mouse::Action::Drag
             && let Some(drag) = &mut self.scroll.drag
@@ -167,10 +177,10 @@ impl GitView {
             if drag.update(at, true) == mouse::Gesture::HorizontalPan {
                 self.scroll.left = drag.horizontal_at(at);
             }
-            return;
+            return false;
         }
         if action == mouse::Action::Click {
-            self.scroll.drag = None;
+            self.scroll.cancel_click();
         }
         if let Some(row) = self.list_hit.row(at) {
             match action {
@@ -192,27 +202,19 @@ impl GitView {
                 _ => {}
             }
         } else if self.detail_area.contains(at) {
-            match action {
-                mouse::Action::Click if self.detail.is_some() => {
-                    self.fullscreen = true;
-                    if matches!(&self.detail, Some(Detail::Patch(_))) {
-                        self.scroll.drag = Some(mouse::Drag::new(at, self.scroll.left));
-                    }
-                }
-                mouse::Action::ScrollHorizontal(delta)
-                    if matches!(&self.detail, Some(Detail::Patch(_))) =>
-                {
-                    self.scroll.left = self.scroll.left.saturating_add_signed(delta);
-                }
-                mouse::Action::Scroll(delta) => {
-                    if let Some(Detail::Patch(diff)) = &self.detail {
-                        let max = diff.lines.len().saturating_sub(self.scroll.page.max(1));
-                        self.scroll.top = self.scroll.top.saturating_add_signed(delta).min(max);
-                    }
-                }
-                _ => {}
+            if let Some(Detail::Patch(diff)) = &self.detail {
+                self.scroll.mouse(action, at, diff.lines.len());
+                self.scroll.open_on_release &= self.fullscreen;
+            }
+            if action == mouse::Action::Click && self.detail.is_some() {
+                self.fullscreen = true;
             }
         }
+        false
+    }
+
+    pub fn enter_opens_file(&self) -> bool {
+        self.fullscreen && matches!(self.detail, Some(Detail::Patch(_)))
     }
 
     fn step(&mut self, forward: bool) {
@@ -240,7 +242,7 @@ impl GitView {
                 if key.kind == KeyEventKind::Press && self.detail.is_some() =>
             {
                 self.fullscreen = !self.fullscreen;
-                self.scroll.drag = None;
+                self.scroll.cancel_click();
             }
             KeyCode::Char('y') if key.kind == KeyEventKind::Press => {
                 if let Some(path) = self.full_path() {
@@ -453,70 +455,194 @@ impl GitView {
 #[derive(Default)]
 struct DiffScroll {
     top: usize,
+    cursor: usize,
     left: u16,
-    page: usize,
+    area: Rect,
+    numbers: LineNumbers,
     drag: Option<mouse::Drag>,
+    open_on_release: bool,
 }
 
 impl DiffScroll {
-    fn handle_key(&mut self, key: KeyEvent, count: usize) {
-        let last = count.saturating_sub(1);
-        let half = (self.page / 2).max(1);
-        match (key.code, key.modifiers.contains(KeyModifiers::CONTROL)) {
-            (KeyCode::Char('d'), true) => self.top = (self.top + half).min(last),
-            (KeyCode::Char('u'), true) => self.top = self.top.saturating_sub(half),
-            (KeyCode::Up | KeyCode::Char('k'), false) => self.top = self.top.saturating_sub(1),
-            (KeyCode::Down | KeyCode::Char('j'), false) => self.top = (self.top + 1).min(last),
-            (KeyCode::Left | KeyCode::Char('h'), false) => self.left = self.left.saturating_sub(1),
-            (KeyCode::Right | KeyCode::Char('l'), false) => self.left = self.left.saturating_add(1),
-            (KeyCode::Home | KeyCode::Char('g'), false) => {
-                self.top = 0;
-                self.left = 0;
+    fn new(diff: &Diff) -> Self {
+        let cursor = diff
+            .hunks
+            .first()
+            .and_then(|hunk| {
+                diff.lines[hunk.lines.clone()]
+                    .iter()
+                    .position(|line| matches!(line.kind, LineKind::Added | LineKind::Removed))
+                    .map(|offset| hunk.lines.start + offset)
+            })
+            .unwrap_or(0);
+        Self {
+            cursor,
+            numbers: LineNumbers::new(diff),
+            ..Self::default()
+        }
+    }
+
+    fn page(&self) -> usize {
+        usize::from(self.area.height).max(1)
+    }
+
+    fn follow_cursor(&mut self, count: usize) {
+        self.top = self
+            .top
+            .min(self.cursor)
+            .max((self.cursor + 1).saturating_sub(self.page()))
+            .min(count.saturating_sub(self.page()));
+    }
+
+    fn cancel_click(&mut self) {
+        self.drag = None;
+        self.open_on_release = false;
+    }
+
+    fn row_at(&self, at: Position) -> Option<usize> {
+        self.area
+            .contains(at)
+            .then(|| self.top + usize::from(at.y - self.area.y))
+    }
+
+    fn mouse(&mut self, action: mouse::Action, at: Position, count: usize) {
+        match action {
+            mouse::Action::Click => {
+                self.drag = Some(mouse::Drag::new(at, self.left));
+                if let Some(index) = self.row_at(at).filter(|&index| index < count) {
+                    self.open_on_release = index == self.cursor;
+                    self.cursor = index;
+                }
             }
-            (KeyCode::End | KeyCode::Char('G'), false) => {
-                self.top = count.saturating_sub(self.page.max(1))
+            mouse::Action::ScrollHorizontal(delta) => {
+                self.left = self.left.saturating_add_signed(delta)
+            }
+            mouse::Action::Scroll(delta) => {
+                self.open_on_release = false;
+                self.top = self
+                    .top
+                    .saturating_add_signed(delta)
+                    .min(count.saturating_sub(self.page()));
             }
             _ => {}
         }
+    }
+
+    fn handle_key(&mut self, key: KeyEvent, count: usize) {
+        let last = count.saturating_sub(1);
+        let half = (self.page() / 2).max(1);
+        match (key.code, key.modifiers.contains(KeyModifiers::CONTROL)) {
+            (KeyCode::Char('d'), true) => {
+                self.cursor = (self.cursor + half).min(last);
+                self.top += half;
+            }
+            (KeyCode::Char('u'), true) => {
+                self.cursor = self.cursor.saturating_sub(half);
+                self.top = self.top.saturating_sub(half);
+            }
+            (KeyCode::Up | KeyCode::Char('k'), false) => {
+                self.cursor = self.cursor.saturating_sub(1)
+            }
+            (KeyCode::Down | KeyCode::Char('j'), false) => {
+                self.cursor = (self.cursor + 1).min(last)
+            }
+            (KeyCode::Left | KeyCode::Char('h'), false) => {
+                self.left = self.left.saturating_sub(1);
+                return;
+            }
+            (KeyCode::Right | KeyCode::Char('l'), false) => {
+                self.left = self.left.saturating_add(1);
+                return;
+            }
+            (KeyCode::Home | KeyCode::Char('g'), false) => {
+                self.cursor = 0;
+                self.left = 0;
+            }
+            (KeyCode::End | KeyCode::Char('G'), false) => self.cursor = last,
+            _ => return,
+        }
+        self.cancel_click();
+        self.follow_cursor(count);
     }
 
     fn jump(&mut self, diff: &Diff, forward: bool) {
         let index = if forward {
             Some(
                 diff.hunks
-                    .partition_point(|hunk| hunk.lines.start <= self.top),
+                    .partition_point(|hunk| hunk.lines.start <= self.cursor),
             )
         } else {
             diff.hunks
-                .partition_point(|hunk| hunk.lines.start < self.top)
+                .partition_point(|hunk| hunk.lines.start < self.cursor)
                 .checked_sub(1)
         };
         if let Some(hunk) = index.and_then(|index| diff.hunks.get(index)) {
-            self.top = hunk.lines.start;
+            self.cursor = hunk.lines.start;
             self.left = 0;
+            self.cancel_click();
+            self.follow_cursor(diff.lines.len());
         }
     }
 
     fn target_row(&self, diff: &Diff) -> Option<usize> {
+        let line = diff.lines.get(self.cursor)?;
+        if let Some(row) = line.new {
+            return Some(row);
+        }
+        if line.kind == LineKind::Metadata {
+            return Some(1);
+        }
         let index = diff
             .hunks
-            .partition_point(|hunk| hunk.lines.end <= self.top);
-        let hunk = diff.hunks.get(index)?;
-        (hunk.lines.start < self.top + self.page.max(1)).then_some(hunk.new_start.max(1))
+            .partition_point(|hunk| hunk.lines.end <= self.cursor);
+        let Some(hunk) = diff
+            .hunks
+            .get(index)
+            .filter(|hunk| hunk.lines.contains(&self.cursor))
+        else {
+            return Some(1);
+        };
+        let row = if line.kind == LineKind::Removed {
+            diff.lines[self.cursor + 1..hunk.lines.end]
+                .iter()
+                .chain(diff.lines[hunk.lines.start..self.cursor].iter().rev())
+                .find_map(|line| line.new)
+                .unwrap_or(hunk.new_start)
+        } else {
+            hunk.new_start
+        };
+        Some(row.max(1))
     }
 
     fn draw(&mut self, frame: &mut Frame, area: Rect, diff: &Diff) {
         if area.is_empty() {
+            self.area = Rect::default();
             return;
         }
-        self.page = area.height.into();
-        let gutter_width = 14.min(area.width / 2);
-        let digits = usize::from(gutter_width.saturating_sub(2) / 2);
-        let [gutter, code] =
-            Layout::horizontal([Constraint::Length(gutter_width), Constraint::Min(0)]).areas(area);
-        let mut numbers = Vec::new();
-        let mut lines = Vec::new();
-        for line in diff.lines.iter().skip(self.top).take(self.page) {
+        let follow =
+            self.area.is_empty() || (self.top..self.top + self.page()).contains(&self.cursor);
+        self.area = area;
+        if follow {
+            self.follow_cursor(diff.lines.len());
+        } else {
+            self.top = self.top.min(diff.lines.len().saturating_sub(self.page()));
+        }
+        let narrow = area.width < theme::NARROW_WIDTH;
+        let gutter = self.numbers.width(narrow).min(area.width.saturating_sub(1));
+        for (offset, line) in diff
+            .lines
+            .iter()
+            .skip(self.top)
+            .take(self.page())
+            .enumerate()
+        {
+            let row = Rect::new(area.x, area.y + offset as u16, area.width, 1);
+            let cursor = self.top + offset == self.cursor;
+            if cursor {
+                frame
+                    .buffer_mut()
+                    .set_style(row, Style::new().bg(theme::LINE_CURSOR));
+            }
             let color = match line.kind {
                 LineKind::Added => theme::GREEN,
                 LineKind::Removed => theme::RED,
@@ -524,20 +650,82 @@ impl DiffScroll {
                 LineKind::Metadata => theme::MUTED,
                 LineKind::Context => theme::TEXT,
             };
-            let number = |value: Option<usize>| value.map(|n| n.to_string()).unwrap_or_default();
-            numbers.push(Line::styled(
-                format!(
-                    "{:>digits$} {:>digits$} ",
-                    number(line.old),
-                    number(line.new)
-                ),
-                Style::new().fg(theme::MUTED),
-            ));
+            let gutter = if line.kind == LineKind::Metadata {
+                0
+            } else {
+                gutter
+            };
+            if gutter > 0 {
+                frame.render_widget(
+                    self.numbers.label(line, narrow, cursor),
+                    Rect {
+                        width: gutter,
+                        ..row
+                    },
+                );
+            }
             let text = display_text(&line.text.trim_end_matches('\r').replace('\t', "    "));
-            lines.push(Line::styled(text, Style::new().fg(color)));
+            frame.render_widget(
+                Paragraph::new(Line::styled(text, Style::new().fg(color))).scroll((0, self.left)),
+                Rect::new(row.x + gutter, row.y, row.width - gutter, 1),
+            );
         }
-        frame.render_widget(Paragraph::new(numbers), gutter);
-        frame.render_widget(Paragraph::new(lines).scroll((0, self.left)), code);
+    }
+}
+
+#[derive(Default)]
+struct LineNumbers {
+    old: usize,
+    new: usize,
+    compact: usize,
+}
+
+impl LineNumbers {
+    fn new(diff: &Diff) -> Self {
+        let digits = |max: Option<usize>| max.map_or(1, |value| value.to_string().len());
+        Self {
+            old: digits(diff.lines.iter().filter_map(|line| line.old).max()),
+            new: digits(diff.lines.iter().filter_map(|line| line.new).max()),
+            compact: digits(
+                diff.lines
+                    .iter()
+                    .filter_map(|line| line.new.or(line.old))
+                    .max(),
+            ),
+        }
+    }
+
+    fn width(&self, narrow: bool) -> u16 {
+        if narrow {
+            (self.compact + 1) as u16
+        } else {
+            (self.old + self.new + 2) as u16
+        }
+    }
+
+    fn label(&self, line: &DiffLine, narrow: bool, cursor: bool) -> Line<'static> {
+        let number = |value: Option<usize>, width| {
+            let digits = value.map_or_else(String::new, |number| number.to_string());
+            let style = if cursor && value.is_some() {
+                theme::CURSOR_NUMBER
+            } else {
+                Style::new().fg(theme::MUTED)
+            };
+            Span::styled(format!("{digits:>width$}"), style)
+        };
+        if narrow {
+            Line::from(vec![
+                number(line.new.or(line.old), self.compact),
+                Span::raw(" "),
+            ])
+        } else {
+            Line::from(vec![
+                number(line.old, self.old),
+                Span::raw(" "),
+                number(line.new, self.new),
+                Span::raw(" "),
+            ])
+        }
     }
 }
 
@@ -643,6 +831,132 @@ mod tests {
     }
 
     #[test]
+    fn diff_gutter_fits_actual_line_numbers_and_styling() {
+        let diff = Diff {
+            lines: vec![
+                DiffLine {
+                    kind: LineKind::Metadata,
+                    old: None,
+                    new: None,
+                    text: "diff --git a/file b/file".into(),
+                },
+                DiffLine {
+                    kind: LineKind::Context,
+                    old: Some(38),
+                    new: Some(45),
+                    text: " context".into(),
+                },
+                DiffLine {
+                    kind: LineKind::Removed,
+                    old: Some(39),
+                    new: None,
+                    text: "-removed".into(),
+                },
+                DiffLine {
+                    kind: LineKind::Added,
+                    old: None,
+                    new: Some(46),
+                    text: "+added".into(),
+                },
+            ],
+            hunks: Vec::new(),
+        };
+        for (width, gutter, context) in [(80, 6, "38 45  context"), (50, 3, "45  context")] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 6)).unwrap();
+            let mut scroll = DiffScroll::new(&diff);
+            scroll.cursor = 1;
+            terminal
+                .draw(|frame| scroll.draw(frame, frame.area(), &diff))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let row: String = (0..width).map(|x| buffer[(x, 1)].symbol()).collect();
+            assert!(row.starts_with(context));
+            assert_eq!(buffer[(0, 0)].symbol(), "d");
+            assert_eq!(buffer[(gutter, 2)].symbol(), "-");
+            if width == 50 {
+                assert_eq!(buffer[(0, 2)].symbol(), "3");
+                assert_eq!(buffer[(1, 2)].symbol(), "9");
+            }
+            assert_eq!(buffer[(0, 1)].fg, theme::BASE);
+            assert_eq!(buffer[(0, 1)].bg, theme::CYAN);
+            assert!(
+                buffer[(0, 1)]
+                    .modifier
+                    .contains(ratatui::style::Modifier::BOLD)
+            );
+            assert_eq!(buffer[(width - 1, 1)].bg, theme::LINE_CURSOR);
+        }
+    }
+
+    #[test]
+    fn diff_cursor_follows_keys_and_resolves_deletion_fallbacks_within_the_hunk() {
+        let diff = Diff {
+            lines: vec![
+                DiffLine {
+                    kind: LineKind::Hunk,
+                    old: None,
+                    new: None,
+                    text: "@@".into(),
+                },
+                DiffLine {
+                    kind: LineKind::Context,
+                    old: Some(40),
+                    new: Some(43),
+                    text: " context".into(),
+                },
+                DiffLine {
+                    kind: LineKind::Removed,
+                    old: Some(41),
+                    new: None,
+                    text: "-removed".into(),
+                },
+                DiffLine {
+                    kind: LineKind::Hunk,
+                    old: None,
+                    new: None,
+                    text: "@@".into(),
+                },
+                DiffLine {
+                    kind: LineKind::Removed,
+                    old: Some(60),
+                    new: None,
+                    text: "-removed".into(),
+                },
+            ],
+            hunks: vec![
+                git::Hunk {
+                    lines: 0..3,
+                    new_start: 43,
+                },
+                git::Hunk {
+                    lines: 3..5,
+                    new_start: 61,
+                },
+            ],
+        };
+        let mut scroll = DiffScroll::new(&diff);
+        scroll.area = Rect::new(0, 0, 80, 2);
+        assert_eq!(scroll.target_row(&diff), Some(43));
+        scroll.handle_key(key(KeyCode::Char('j')), diff.lines.len());
+        assert_eq!((scroll.cursor, scroll.top), (3, 2));
+        scroll.handle_key(
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+            diff.lines.len(),
+        );
+        assert_eq!((scroll.cursor, scroll.top), (4, 3));
+        assert_eq!(scroll.target_row(&diff), Some(61));
+        scroll.handle_key(
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            diff.lines.len(),
+        );
+        assert_eq!((scroll.cursor, scroll.top), (3, 2));
+        scroll.handle_key(key(KeyCode::Char('g')), diff.lines.len());
+        assert_eq!((scroll.cursor, scroll.top), (0, 0));
+        scroll.handle_key(key(KeyCode::Char('G')), diff.lines.len());
+        assert_eq!((scroll.cursor, scroll.top), (4, 3));
+    }
+
+    #[test]
     fn renders_non_repo_and_clean_repo_messages() {
         let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();
         let mut view = GitView::new(&SessionContext::default());
@@ -738,13 +1052,16 @@ mod tests {
         assert!(screen(&terminal, "2 +fn first() {}"));
 
         view.handle_key(key(KeyCode::Enter));
+        let Detail::Patch(diff) = view.detail.as_ref().unwrap() else {
+            panic!("expected patch")
+        };
+        let first = diff.hunks[0].lines.start;
+        let second = diff.hunks[1].lines.start;
+        assert!(view.scroll.cursor > first && view.scroll.cursor < second);
         view.handle_key(key(KeyCode::Char(']')));
-        let first = view.scroll.top;
-        view.handle_key(key(KeyCode::Char(']')));
-        let second = view.scroll.top;
-        assert!(second > first);
+        assert_eq!(view.scroll.cursor, second);
         view.handle_key(key(KeyCode::Char('[')));
-        assert_eq!(view.scroll.top, first);
+        assert_eq!(view.scroll.cursor, first);
         view.handle_key(key(KeyCode::Char(']')));
         let (path, location) = view.file_to_open().unwrap();
         assert_eq!(path, file);

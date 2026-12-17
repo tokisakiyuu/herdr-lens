@@ -40,9 +40,12 @@ const GROUPS: &[(&str, &[&str])] = &[
         "Git",
         &[
             "j/k / arrows    Select changed file",
-            "Enter / z       Expand diff",
+            "List Enter / z  Expand diff",
+            "Diff j/k / ↑↓   Move line cursor",
             "[ / ]           Previous / next hunk",
-            "o / y           Open in Files / copy path",
+            "Diff Enter / o  Open cursor line in Files",
+            "Diff Esc / z    Return to changed files",
+            "y               Copy file path",
         ],
     ),
     (

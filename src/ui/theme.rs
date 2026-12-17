@@ -2,7 +2,7 @@ use ratatui::{
     Frame,
     buffer::{Buffer, CellDiffOption, CellWidth},
     layout::{Alignment, Constraint, Flex, Layout, Rect},
-    style::{Color, Style},
+    style::{Color, Modifier, Style},
     text::Line,
     widgets::Clear,
 };
@@ -27,6 +27,7 @@ pub const GREEN: Color = Color::Rgb(0x9e, 0xce, 0x6a);
 pub const AMBER: Color = Color::Rgb(0xe0, 0xaf, 0x68);
 pub const RED: Color = Color::Rgb(0xf7, 0x76, 0x8e);
 
+pub const CURSOR_NUMBER: Style = Style::new().fg(BASE).bg(CYAN).add_modifier(Modifier::BOLD);
 pub const SELECTION: Style = Style::new().bg(SELECTED);
 
 pub fn paint(frame: &mut Frame, area: Rect, background: Color) {

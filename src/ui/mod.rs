@@ -254,7 +254,14 @@ impl App {
                 let action = self.refs.mouse(action, at);
                 self.apply_reference_action(action);
             }
-            Tab::Git => self.git.as_mut().unwrap().mouse(action, at),
+            Tab::Git => {
+                let git = self.git.as_mut().unwrap();
+                if git.mouse(action, at)
+                    && let Some((path, location)) = git.file_to_open()
+                {
+                    self.open_file(path, location);
+                }
+            }
             Tab::Files => {
                 let context = &self.overlay.capture.context;
                 let base = context
@@ -416,7 +423,10 @@ impl App {
         }
         if self.tab == Tab::Git {
             let git = self.git.as_mut().unwrap();
-            if key.code == KeyCode::Char('o') && key.kind == KeyEventKind::Press {
+            if key.kind == KeyEventKind::Press
+                && (key.code == KeyCode::Char('o')
+                    || (key.code == KeyCode::Enter && git.enter_opens_file()))
+            {
                 if let Some((path, location)) = git.file_to_open() {
                     self.open_file(path, location);
                 }
@@ -2181,6 +2191,74 @@ mod tests {
         let at = hit_text(&mut app, "patch-line-04");
         event_at(&mut app, MouseEventKind::ScrollUp, at);
         assert!(screen(&mut app).contains("patch-line-01"));
+    }
+
+    #[test]
+    fn git_opens_files_at_the_clicked_diff_rows() {
+        use crossterm::event::{MouseButton, MouseEventKind};
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("code.rs");
+        let source = (1..=20)
+            .map(|line| format!("// line {line}\n"))
+            .collect::<String>();
+        fs::write(&path, &source).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "code.rs"][..],
+            &[
+                "-c",
+                "user.name=Rimuru",
+                "-c",
+                "user.email=rimuru@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "initial",
+            ][..],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(root.path())
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
+        fs::write(&path, source.replace("// line 12\n", "// changed line\n")).unwrap();
+
+        for (text, row, open) in [
+            ("diff --git", 1, Some(KeyCode::Enter)),
+            ("@@ -9,", 9, Some(KeyCode::Char('o'))),
+            (" // line 10", 10, Some(KeyCode::Enter)),
+            ("-// line 12", 12, Some(KeyCode::Char('o'))),
+            ("+// changed line", 12, None),
+        ] {
+            let mut app = refs_app("", root.path());
+            app.overlay.capture.context.git_root = Some(root.path().to_owned());
+            press(&mut app, KeyCode::Char('2'));
+            press(&mut app, KeyCode::Enter);
+            let at = hit_text(&mut app, text);
+            click(&mut app, at);
+            assert_eq!(app.tab, Tab::Git);
+            if let Some(key) = open {
+                press(&mut app, key);
+            } else {
+                event_at(&mut app, MouseEventKind::Up(MouseButton::Left), at);
+                click(&mut app, at);
+                event_at(&mut app, MouseEventKind::Up(MouseButton::Left), at);
+            }
+            assert_eq!(app.tab, Tab::Files);
+            let preview = screen(&mut app);
+            assert!(preview.contains(&format!("code.rs:{row}")), "{preview}");
+            assert!(
+                preview.contains(&format!("Ln {row}/20 · 1 sel")),
+                "{preview}"
+            );
+        }
     }
 
     #[test]

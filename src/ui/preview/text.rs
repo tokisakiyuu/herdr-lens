@@ -862,7 +862,7 @@ impl TextPreview {
         };
         frame.buffer_mut().set_style(row, row_style);
         let label_style = if cursor {
-            Style::new().fg(theme::BASE).bg(theme::CYAN).bold()
+            theme::CURSOR_NUMBER
         } else if selected {
             row_style.fg(theme::AMBER)
         } else {

@@ -38,7 +38,8 @@ horizontal wheel gesture to pan across long lines. Drag across rows in
 Files to select them. Rendered Markdown wraps to the viewport width.
 
 In Refs, tap a reference to select it, then tap it again to open it. The
-tooltip offers clickable `Enter open` and `y copy` labels when available.
+tooltip shows the target on one line when it fits and wraps longer targets
+to the available width. Use `y` or `Space y` to copy the selected target.
 In Files, tap a directory to toggle it, tap a file to
 preview it, and tap the selected file to expand it. Click a preview row to
 move the cursor, drag across rows and release to queue a selection, or
@@ -79,10 +80,13 @@ inline on terminals with Kitty graphics support.
 | Key | Git action |
 | --- | --- |
 | `j` / `k` or arrows | Select a changed file |
-| `Enter` / `z` | Expand or restore the diff panel |
-| `j` / `k`, `Ctrl+d` / `Ctrl+u`, `g` / `G`, `h` / `l` | Scroll the expanded diff |
+| `Enter` / `z` in the list | Expand the diff |
+| `j` / `k`, `Ctrl+d` / `Ctrl+u`, `g` / `G` | Move the cursor in the expanded diff |
+| `h` / `l` | Scroll the expanded diff horizontally |
 | `[` / `]` | Jump to the previous or next hunk |
-| `o` | Open the working-tree file in Files at the visible hunk's new-side line |
+| `Enter` in the expanded diff or `o` | Open the corresponding working-tree line in Files |
+| Click a diff line | Move the cursor. Click the selected line again to open it in Files |
+| `z` in the expanded diff | Return to the change list |
 | `y` | Copy the selected file's absolute path via OSC 52 |
 | `r` | Refresh the Git status, diff, and source pane context |
 | `Esc` | Return from the expanded diff to the list, or quit from the list |
