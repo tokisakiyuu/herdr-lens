@@ -12,7 +12,7 @@ use ratatui::{
     buffer::CellWidth,
     layout::{Position, Rect},
     style::{Color, Modifier, Style},
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, BorderType, List, ListItem, ListState, Padding, Paragraph},
 };
 use unicode_width::UnicodeWidthStr;
@@ -38,6 +38,13 @@ pub(super) enum Action {
     },
 }
 
+#[derive(Default)]
+struct Tooltip {
+    area: Rect,
+    tooltip_open: Option<Rect>,
+    tooltip_copy: Option<Rect>,
+}
+
 pub struct References {
     occurrences: Vec<Reference>,
     entries: Vec<(usize, usize)>,
@@ -48,7 +55,7 @@ pub struct References {
     browser_access: BrowserAccess,
     snapshot_area: Rect,
     drawer_area: Rect,
-    tooltip_area: Rect,
+    tooltip: Tooltip,
     list_hit: ListHit,
     drawer_rows: Vec<Option<usize>>,
     drawer_state: ListState,
@@ -86,7 +93,7 @@ impl References {
             list_focused: false,
             snapshot_area: Rect::default(),
             drawer_area: Rect::default(),
-            tooltip_area: Rect::default(),
+            tooltip: Tooltip::default(),
             list_hit: ListHit::default(),
             drawer_rows: Vec::new(),
             drawer_state: ListState::default(),
@@ -164,16 +171,11 @@ impl References {
             KeyCode::Up | KeyCode::Char('k') if self.list_focused => self.step_list(true),
             KeyCode::Down | KeyCode::Char('j') if self.list_focused => self.step_list(false),
             KeyCode::Char('y') | KeyCode::Enter if key.kind == KeyEventKind::Press => {
-                let Some(target) = self.current().map(|reference| reference.target.clone()) else {
+                if self.current().is_none() {
                     return Action::Notice("Move to a reference first.".into());
-                };
+                }
                 if key.code == KeyCode::Char('y') {
-                    return Action::Notice(
-                        match copy_target(target.to_string(), io::stdout().lock()) {
-                            Ok(()) => "Sent target to terminal clipboard.".into(),
-                            Err(error) => format!("Copy failed: {error}"),
-                        },
-                    );
+                    return self.copy_current(io::stdout().lock());
                 }
                 return self.open_current();
             }
@@ -192,9 +194,52 @@ impl References {
         }
     }
 
+    fn copy_current(&self, output: impl io::Write) -> Action {
+        let Some(reference) = self.current() else {
+            return Action::None;
+        };
+        Action::Notice(match copy_target(reference.target.to_string(), output) {
+            Ok(()) => "Sent target to terminal clipboard.".into(),
+            Err(error) => format!("Copy failed: {error}"),
+        })
+    }
+
+    fn can_open(&self, target: &Target) -> bool {
+        match target {
+            Target::Url(url) => is_http_url(url) && self.browser_access == BrowserAccess::Allowed,
+            Target::File { .. } => true,
+        }
+    }
+
     pub fn mouse(&mut self, action: mouse::Action, at: Position) -> Action {
-        if action == mouse::Action::Click && self.tooltip_area.contains(at) {
-            return self.open_current();
+        self.mouse_with_output(action, at, io::stdout())
+    }
+
+    fn mouse_with_output(
+        &mut self,
+        action: mouse::Action,
+        at: Position,
+        output: impl io::Write,
+    ) -> Action {
+        if action == mouse::Action::Click && self.tooltip.area.contains(at) {
+            if self
+                .tooltip
+                .tooltip_copy
+                .is_some_and(|area| area.contains(at))
+            {
+                return self.copy_current(output);
+            }
+            if self
+                .tooltip
+                .tooltip_open
+                .is_some_and(|area| area.contains(at))
+                || self
+                    .current()
+                    .is_some_and(|reference| self.can_open(&reference.target))
+            {
+                return self.open_current();
+            }
+            return self.copy_current(output);
         }
         if self.drawer_area.contains(at) {
             match action {
@@ -369,7 +414,7 @@ impl References {
                 tooltip_area.width = drawer.x - area.x;
             }
         }
-        self.tooltip_area = self.draw_tooltip(frame, tooltip_area, hud_y);
+        self.tooltip = self.draw_tooltip(frame, tooltip_area, hud_y);
     }
 
     pub fn drawer_contains(&self, at: Position) -> bool {
@@ -437,12 +482,12 @@ impl References {
         }
     }
 
-    fn draw_tooltip(&self, frame: &mut Frame, area: Rect, hud_y: u16) -> Rect {
+    fn draw_tooltip(&self, frame: &mut Frame, area: Rect, hud_y: u16) -> Tooltip {
         let Some(reference) = self.current() else {
-            return Rect::default();
+            return Tooltip::default();
         };
         if area.width < 8 || area.height < 3 || reference.y >= area.height {
-            return Rect::default();
+            return Tooltip::default();
         }
         let anchor = area.y + reference.y.min(area.height - 1);
         let first = if (area.y..anchor).contains(&hud_y) {
@@ -459,21 +504,23 @@ impl References {
         let room_below = last - anchor - 1;
         let room = room_above.max(room_below);
         if room < 3 {
-            return Rect::default();
+            return Tooltip::default();
         }
         let target = display_text(&reference.target.to_string());
-        let hint = match &reference.target {
-            Target::Url(url)
-                if !is_http_url(url) || self.browser_access != BrowserAccess::Allowed =>
-            {
-                "y copy"
-            }
-            _ => "Enter open · y copy",
+        let can_open = self.can_open(&reference.target);
+        let open = "Enter open";
+        let separator = " · ";
+        let copy = "y copy";
+        let copy_offset = if can_open {
+            open.width() + separator.width()
+        } else {
+            0
         };
-        let width = (target.width().max(hint.width()) + 4)
+        let hint_width = copy_offset + copy.width();
+        let width = (target.width().max(hint_width) + 4)
             .min(usize::from(area.width))
             .min(76);
-        let show_hint = room > 3;
+        let show_hint = room > 3 && hint_width <= width - 4;
         let mut lines: Vec<_> = theme::wrap_text(
             &target,
             width - 4,
@@ -483,7 +530,13 @@ impl References {
         .map(|text| Line::styled(text, Style::new().fg(theme::TEXT)))
         .collect();
         if show_hint {
-            lines.push(Line::styled(hint, Style::new().fg(theme::BLUE)));
+            let style = Style::new().fg(theme::BLUE);
+            let mut actions = Vec::new();
+            if can_open {
+                actions.extend([Span::styled(open, style), Span::styled(separator, style)]);
+            }
+            actions.push(Span::styled(copy, style));
+            lines.push(Line::from(actions));
         }
         let height = lines.len() as u16 + 2;
         let x =
@@ -499,8 +552,16 @@ impl References {
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(reference_color(reference.target.kind())))
             .padding(Padding::horizontal(1));
+        let inner = border.inner(bubble);
+        let hint_y = inner.bottom() - 1;
         frame.render_widget(Paragraph::new(lines).block(border), bubble);
-        bubble
+        Tooltip {
+            area: bubble,
+            tooltip_open: (show_hint && can_open)
+                .then(|| Rect::new(inner.x, hint_y, open.width() as u16, 1)),
+            tooltip_copy: show_hint
+                .then(|| Rect::new(inner.x + copy_offset as u16, hint_y, copy.width() as u16, 1)),
+        }
     }
 
     fn draw_list(&mut self, frame: &mut Frame, area: Rect, base: Option<&Path>, wrap: bool) {
@@ -778,6 +839,83 @@ mod tests {
             )
             .contains("support HTTP and HTTPS")
         );
+    }
+
+    #[test]
+    fn tooltip_click_dispatches_copy_and_open_for_a_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().canonicalize().unwrap().join("demo.rs");
+        std::fs::write(&path, "fn main() {}").unwrap();
+        let capture = PaneCapture {
+            context: SessionContext {
+                cwd: Some(path.parent().unwrap().into()),
+                ..Default::default()
+            },
+            snapshot: parse_frame(80, 12, "demo.rs:1").unwrap(),
+        };
+        let mut view = References::new(&capture);
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| view.draw(frame, frame.area(), &capture, 11))
+            .unwrap();
+        let copy = view.tooltip.tooltip_copy.unwrap();
+        let open = view.tooltip.tooltip_open.unwrap();
+        let buffer = terminal.backend().buffer();
+        for (area, expected) in [(copy, "y copy"), (open, "Enter open")] {
+            let rendered: String = (area.x..area.right())
+                .map(|x| buffer[(x, area.y)].symbol())
+                .collect();
+            assert_eq!(rendered, expected);
+        }
+
+        let mut output = Vec::new();
+        let click = |view: &mut References, area: Rect, output: &mut Vec<u8>| {
+            view.mouse_with_output(mouse::Action::Click, Position::new(area.x, area.y), output)
+        };
+        assert!(
+            matches!(click(&mut view, copy, &mut output), Action::Notice(message)
+            if message == "Sent target to terminal clipboard.")
+        );
+        let mut expected = Vec::new();
+        copy_target(format!("{}:1", path.display()), &mut expected).unwrap();
+        assert_eq!(output, expected);
+        output.clear();
+        assert!(
+            matches!(click(&mut view, open, &mut output), Action::OpenFile { path: opened, .. }
+            if opened == path)
+        );
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn tooltip_click_copies_in_ssh_including_the_target_text() {
+        let url = "https://example.test";
+        let capture = PaneCapture {
+            context: SessionContext::default(),
+            snapshot: parse_frame(50, 10, url).unwrap(),
+        };
+        let mut view = References::new(&capture);
+        view.browser_access = BrowserAccess::Ssh;
+        let mut terminal = Terminal::new(TestBackend::new(50, 10)).unwrap();
+        terminal
+            .draw(|frame| view.draw(frame, frame.area(), &capture, 9))
+            .unwrap();
+        assert!(view.tooltip.tooltip_open.is_none());
+        let copy = view.tooltip.tooltip_copy.unwrap();
+        let body = view.tooltip.area;
+        let mut expected = Vec::new();
+        copy_target(url, &mut expected).unwrap();
+        for at in [
+            Position::new(copy.x + 2, copy.y),
+            Position::new(body.x + 2, body.y + 1),
+        ] {
+            let mut output = Vec::new();
+            assert!(
+                matches!(view.mouse_with_output(mouse::Action::Click, at, &mut output), Action::Notice(message)
+                if message == "Sent target to terminal clipboard.")
+            );
+            assert_eq!(output, expected);
+        }
     }
 
     #[test]
