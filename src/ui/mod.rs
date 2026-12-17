@@ -2377,8 +2377,8 @@ mod tests {
             let buffer = terminal.backend().buffer();
             let top = &buffer[(0, 0)];
             assert_eq!(top.symbol(), "T");
-            assert_eq!(top.fg, Color::Rgb(20, 60, 90));
-            assert_eq!(top.bg, Color::Indexed(17));
+            assert_eq!(top.fg, Color::Rgb(24, 40, 59));
+            assert_eq!(top.bg, theme::PANEL);
             assert!(top.modifier.contains(Modifier::DIM));
             assert_eq!(buffer[(11, 8)].symbol(), "M");
             assert_eq!(buffer[(3, 11)].symbol(), "B");

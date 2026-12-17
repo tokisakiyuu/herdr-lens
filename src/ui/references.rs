@@ -469,7 +469,7 @@ impl References {
                         .bg(theme::SELECTED)
                         .remove_modifier(Modifier::REVERSED)
                 } else {
-                    original.add_modifier(Modifier::DIM)
+                    dim_style(original)
                 };
                 buffer[(area.x + x, area.y + y)]
                     .set_symbol(symbol)
@@ -635,6 +635,38 @@ impl References {
     }
 }
 
+fn dim_style(style: Style) -> Style {
+    fn blend(color: Color, base_weight: u16, fallback: Color) -> Color {
+        match (color, theme::BASE) {
+            (Color::Rgb(r, g, b), Color::Rgb(base_r, base_g, base_b)) => {
+                let mix = |channel, base| {
+                    ((u16::from(channel) * (100 - base_weight)
+                        + u16::from(base) * base_weight
+                        + 50)
+                        / 100) as u8
+                };
+                Color::Rgb(mix(r, base_r), mix(g, base_g), mix(b, base_b))
+            }
+            _ => fallback,
+        }
+    }
+    let fg = blend(
+        style.fg.unwrap_or(Color::Reset),
+        60,
+        Color::Rgb(0x41, 0x48, 0x68),
+    );
+    // Leave the terminal's default background alone. Bound named and indexed
+    // backgrounds to a subdued palette color because their RGB values vary.
+    let style = match style.bg {
+        None | Some(Color::Reset) => style,
+        Some(bg) => style.bg(blend(bg, 80, theme::PANEL)),
+    };
+    style
+        .fg(fg)
+        .remove_modifier(Modifier::BOLD | Modifier::REVERSED)
+        .add_modifier(Modifier::DIM)
+}
+
 fn reference_color(kind: Kind) -> Color {
     match kind {
         Kind::Url => theme::CYAN,
@@ -732,6 +764,66 @@ mod tests {
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| (*value).into())
         })
+    }
+
+    #[test]
+    fn dims_rgb_and_palette_colors_and_preserves_the_default_background() {
+        let dimmed = dim_style(
+            Style::new()
+                .fg(Color::Rgb(246, 227, 218))
+                .bg(Color::Rgb(226, 217, 198))
+                .add_modifier(Modifier::BOLD | Modifier::ITALIC | Modifier::REVERSED),
+        );
+        assert_eq!(dimmed.fg, Some(Color::Rgb(114, 107, 110)));
+        assert_eq!(dimmed.bg, Some(Color::Rgb(66, 65, 70)));
+        assert_eq!(dimmed.add_modifier, Modifier::DIM | Modifier::ITALIC);
+        assert!(
+            dimmed
+                .sub_modifier
+                .contains(Modifier::BOLD | Modifier::REVERSED)
+        );
+
+        for fg in [Color::Reset, Color::LightYellow, Color::Indexed(226)] {
+            let style = dim_style(Style::new().fg(fg).bg(Color::Reset));
+            assert_eq!(style.fg, Some(Color::Rgb(0x41, 0x48, 0x68)));
+            assert_eq!(style.bg, Some(Color::Reset));
+        }
+        assert_eq!(
+            dim_style(Style::new().bg(Color::Indexed(226))).bg,
+            Some(theme::PANEL)
+        );
+        assert_eq!(dim_style(Style::new()).bg, None);
+    }
+
+    #[test]
+    fn spotlight_preserves_full_brightness_for_references_and_the_cursor() {
+        let capture = PaneCapture {
+            context: SessionContext::default(),
+            snapshot: parse_frame(
+                60,
+                3,
+                "\x1b[1;38;2;246;227;218;48;2;226;217;198mAB https://example.test",
+            )
+            .unwrap(),
+        };
+        let mut view = References::new(&capture);
+        view.cursor = Position::ORIGIN;
+        let mut terminal = Terminal::new(TestBackend::new(60, 3)).unwrap();
+        terminal
+            .draw(|frame| view.draw_snapshot(frame, frame.area(), &capture.snapshot))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(0, 0)].fg, Color::Rgb(246, 227, 218));
+        assert_eq!(buffer[(0, 0)].bg, theme::SELECTED);
+        assert!(!buffer[(0, 0)].modifier.contains(Modifier::DIM));
+        assert_eq!(buffer[(1, 0)].fg, Color::Rgb(114, 107, 110));
+        assert_eq!(buffer[(1, 0)].bg, Color::Rgb(66, 65, 70));
+        assert_eq!(buffer[(1, 0)].modifier, Modifier::DIM);
+        assert_eq!(buffer[(3, 0)].fg, theme::CYAN);
+        assert_eq!(
+            buffer[(3, 0)].modifier,
+            Modifier::BOLD | Modifier::UNDERLINED
+        );
     }
 
     #[test]
@@ -997,7 +1089,7 @@ mod tests {
             .unwrap();
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(6, 2)].symbol(), " ");
-        assert_eq!(buffer[(6, 2)].bg, Color::Blue);
+        assert_eq!(buffer[(6, 2)].bg, theme::PANEL);
         assert_eq!(buffer[(7, 1)].symbol(), "╭");
         assert_eq!(buffer[(7, 2)].symbol(), "│");
         assert_eq!(buffer[(29, 2)].symbol(), "│");
