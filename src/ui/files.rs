@@ -852,14 +852,8 @@ impl Files {
         if !self.fullscreen {
             let total = self.tree.file_count;
             if self.editing_search() || !self.query.is_empty() {
-                let hits = format!("{}/{total}", self.visible_file_count());
-                let (text, cursor) = super::search::prompt(
-                    &display_text(&self.query),
-                    &hits,
-                    width,
-                    self.editing_search(),
-                );
-                return (Line::raw(text), cursor);
+                let count = self.visible_file_count();
+                return (Line::raw(format!(" {count}/{total} files")), None);
             }
             let text = if let Some(path) = self.selected_relative() {
                 let suffix = format!(" · {total} files");
@@ -958,11 +952,22 @@ impl Files {
         let title = format!("Files ({count}){visibility}{scan}");
         let inner = theme::section(frame, list, &title, theme::PANEL);
 
-        let search_rows = u16::from(self.editing_search() || !self.query.is_empty());
+        let editing = self.editing_search();
+        let search_rows = u16::from(editing || !self.query.is_empty());
         let [search, items] =
             Layout::vertical([Constraint::Length(search_rows), Constraint::Min(0)]).areas(inner);
-        if search_rows > 0 {
-            frame.render_widget(Line::raw(format!("/{}", display_text(&self.query))), search);
+        if !search.is_empty() {
+            let reserved = 1 + usize::from(editing);
+            let query = theme::elide_left(
+                &display_text(&self.query),
+                usize::from(search.width).saturating_sub(reserved),
+            );
+            let prompt = Line::raw(format!("/{query}"));
+            if editing {
+                let column = (prompt.width() as u16).min(search.width - 1);
+                frame.set_cursor_position(Position::new(search.x + column, search.y));
+            }
+            frame.render_widget(prompt, search);
         }
 
         if self.visible.is_empty() {

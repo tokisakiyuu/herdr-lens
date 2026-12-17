@@ -1324,10 +1324,20 @@ mod tests {
         for ch in "/中文".chars() {
             press(&mut app, KeyCode::Char(ch));
         }
-        phone_draw(&mut app, &mut terminal);
+        let tree = phone_draw(&mut app, &mut terminal);
+        assert!(tree.lines().nth(2).unwrap().starts_with(" /中 文"));
+        assert!(tree.lines().last().unwrap().starts_with(" 0/1 files"));
+        assert_eq!(tree.matches("/中 文").count(), 1);
+        assert_eq!(terminal.get_cursor_position().unwrap(), Position::new(6, 2));
+        for _ in 0..30 {
+            press(&mut app, KeyCode::Char('界'));
+        }
+        let tree = phone_draw(&mut app, &mut terminal);
+        assert!(tree.lines().nth(2).unwrap().starts_with(" /…"));
+        assert_eq!(tree.matches("/…").count(), 1);
         assert_eq!(
             terminal.get_cursor_position().unwrap(),
-            Position::new(6, 31)
+            Position::new(47, 2)
         );
         press(&mut app, KeyCode::Esc);
 
@@ -1576,7 +1586,7 @@ mod tests {
                 .lines()
                 .last()
                 .unwrap()
-                .starts_with(" /pic · 1/2")
+                .starts_with(" 1/2 files")
         );
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Enter);
@@ -2007,7 +2017,7 @@ mod tests {
         assert_eq!(app.tab, Tab::Files);
         assert!(app.files.as_ref().unwrap().editing_search());
         press(&mut app, KeyCode::Char('c'));
-        assert!(screen(&mut app).contains("/c · 1/1"));
+        assert!(screen(&mut app).contains("/c "));
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Char('e'));
         assert_eq!(
@@ -2020,9 +2030,9 @@ mod tests {
         assert_eq!(files.expanded_preview_is_text(), None);
         assert!(files.editing_search());
         press(&mut app, KeyCode::Char('o'));
-        assert!(screen(&mut app).contains("/co · 1/1"));
+        assert!(screen(&mut app).contains("/co "));
         press(&mut app, KeyCode::Esc);
-        assert!(screen(&mut app).contains("/c · 1/1"));
+        assert!(screen(&mut app).contains("/c "));
     }
 
     #[test]
@@ -2083,7 +2093,7 @@ mod tests {
         press(&mut app, KeyCode::Char('3'));
         press(&mut app, KeyCode::Char('/'));
         press(&mut app, KeyCode::Char('q'));
-        assert!(screen(&mut app).contains("/q · 1/1"));
+        assert!(screen(&mut app).contains("/q "));
         press(&mut app, KeyCode::Esc);
         assert!(!app.files.as_ref().unwrap().editing_search());
         save_comment(&mut app, "q is text");

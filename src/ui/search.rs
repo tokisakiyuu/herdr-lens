@@ -33,12 +33,7 @@ pub(super) enum Action {
     Jump,
 }
 
-pub(super) fn prompt(
-    query: &str,
-    hits: &str,
-    width: usize,
-    editing: bool,
-) -> (String, Option<u16>) {
+fn prompt(query: &str, hits: &str, width: usize, editing: bool) -> (String, Option<u16>) {
     let suffix = format!(" · {hits}");
     let suffix = if editing && width <= suffix.width() + 2 {
         ""
