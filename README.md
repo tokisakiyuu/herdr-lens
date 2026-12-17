@@ -14,11 +14,11 @@
 
 ### Desktop
 
-https://github.com/user-attachments/assets/54d6ede2-34cb-485b-9f7b-5e703da7d228
+https://github.com/user-attachments/assets/aad49eb6-9d1f-4517-8bcd-deda6ae6812e
 
 ### Mobile
 
-https://github.com/user-attachments/assets/80f4e8e8-ea4e-4e68-920c-627ec95a1a39
+https://github.com/user-attachments/assets/5b4dbfa6-9d8f-470c-b249-f1f917808faa
 
 ## Features
 
