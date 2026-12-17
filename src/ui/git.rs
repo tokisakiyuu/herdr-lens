@@ -432,15 +432,27 @@ impl GitView {
             .selected()
             .map(|change| display_text(&change.path.to_string_lossy()))
             .unwrap_or_else(|| "Diff".into());
+        let fullscreen = self.fullscreen;
+        let body = |frame: &mut Frame<'_>| {
+            if fullscreen {
+                theme::card(
+                    frame,
+                    area,
+                    Line::styled(title.as_str(), Style::new().fg(theme::CYAN).bold()),
+                )
+            } else {
+                theme::section(frame, area, &title, theme::BASE)
+            }
+        };
         match &mut self.detail {
             Some(Detail::Image(preview)) => preview.draw(frame, area, self.fullscreen),
             Some(Detail::Patch(diff)) => {
-                let body = theme::section(frame, area, &title, theme::BASE);
+                let body = body(frame);
                 self.scroll.draw(frame, body, diff);
                 None
             }
             Some(Detail::Message(message)) => {
-                let body = theme::section(frame, area, &title, theme::BASE);
+                let body = body(frame);
                 frame.render_widget(
                     Paragraph::new(display_text(message)).wrap(Wrap { trim: true }),
                     body,
@@ -828,6 +840,53 @@ mod tests {
         mouse(&mut view, Drag(Left), 75, 5);
         mouse(&mut view, Drag(Left), 68, 4);
         assert_eq!(view.scroll.left, 2);
+    }
+
+    #[test]
+    fn diff_and_message_use_preview_card_colors_only_in_fullscreen() {
+        let mut view = GitView::new(&SessionContext::default());
+        let patch = Detail::Patch(Diff {
+            lines: vec![DiffLine {
+                kind: LineKind::Added,
+                old: None,
+                new: Some(1),
+                text: "+sample".into(),
+            }],
+            hunks: Vec::new(),
+        });
+        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        for (detail, text) in [
+            (patch, "+sample"),
+            (Detail::Message("sample message".into()), "sample message"),
+        ] {
+            view.detail = Some(detail);
+            for fullscreen in [false, true] {
+                view.fullscreen = fullscreen;
+                terminal
+                    .draw(|frame| {
+                        view.draw_detail(frame, frame.area());
+                    })
+                    .unwrap();
+                assert!(screen(&terminal, text));
+                let buffer = terminal.backend().buffer();
+                assert_eq!(
+                    buffer[(0, 0)].bg,
+                    if fullscreen { theme::BAR } else { theme::BASE }
+                );
+                assert_eq!(
+                    buffer[(0, 7)].bg,
+                    if fullscreen {
+                        theme::PANEL
+                    } else {
+                        theme::BASE
+                    }
+                );
+                assert_eq!(
+                    buffer[(1, 0)].fg,
+                    if fullscreen { theme::CYAN } else { theme::BLUE }
+                );
+            }
+        }
     }
 
     #[test]
