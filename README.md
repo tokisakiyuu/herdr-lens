@@ -1,8 +1,9 @@
 # rimuru-tui
 
-Rimuru Harness opens a Herdr overlay for the focused pane. The header shows
-the detected agent, its status, and the Git branch
-when available. Press `1`, `2`, or `3` to switch between Refs, Git, and Files.
+Rimuru Harness opens a Herdr overlay for the focused pane. The Git and Files
+headers show the tabs and current branch when it fits. The Refs HUD shows
+the tabs, queued Review count when present, and `Space ?`. Press `1`, `2`,
+or `3` to switch between Refs, Git, and Files.
 Press `?` to toggle keyboard help. `q` quits Rimuru from any view.
 `Esc` closes help, cancels the current mode, goes back, or quits at the top
 level. In Files search and comment editors, `q` is ordinary text.

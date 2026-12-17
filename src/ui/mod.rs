@@ -86,8 +86,7 @@ impl Chrome {
     }
 }
 
-const TAB_KEYS: [Option<KeyCode>; 4] = [
-    None,
+const TAB_KEYS: [Option<KeyCode>; 3] = [
     Some(KeyCode::Char('1')),
     Some(KeyCode::Char('2')),
     Some(KeyCode::Char('3')),
@@ -554,15 +553,6 @@ impl App {
         image_area
     }
 
-    fn agent_badge(&self) -> String {
-        let context = &self.overlay.capture.context;
-        display_text(&match (&context.agent, &context.agent_status) {
-            (Some(agent), Some(status)) => format!("{agent}·{status}"),
-            (Some(agent), None) => agent.clone(),
-            (None, _) => "shell".into(),
-        })
-    }
-
     fn tab_spans(&self, width: u16) -> Vec<Span<'static>> {
         let labels = if width >= theme::NARROW_WIDTH {
             [" 1 Refs ", " 2 Git ", " 3 Files "]
@@ -587,24 +577,6 @@ impl App {
             .collect()
     }
 
-    fn agent_span(&self, width: u16, controls: usize) -> Span<'static> {
-        let mut available = usize::from(width).saturating_sub(controls);
-        let mut agent = self.agent_badge();
-        if width < theme::NARROW_WIDTH {
-            available = available.min(16);
-            if agent.width() + 2 > available {
-                let context = &self.overlay.capture.context;
-                agent = display_text(context.agent.as_deref().unwrap_or("shell"));
-            }
-        }
-        let agent = if available < 3 {
-            String::new()
-        } else {
-            format!(" {} ", theme::elide_left(&agent, available - 2))
-        };
-        Span::styled(agent, Style::new().fg(theme::GREEN).bold())
-    }
-
     fn draw_hud(&mut self, frame: &mut Frame, area: Rect, y: u16) {
         let mut spans = self.tab_spans(area.width);
         let mut keys = TAB_KEYS.to_vec();
@@ -615,8 +587,7 @@ impl App {
         };
         let space = Span::styled(space, Style::new().fg(theme::BLUE).bold());
         let help = Span::styled(help, Style::new().fg(theme::BLUE).bold());
-        let mut reserved =
-            spans.iter().map(Span::width).sum::<usize>() + space.width() + help.width();
+        let reserved = spans.iter().map(Span::width).sum::<usize>() + space.width() + help.width();
         if let Some(count) = self
             .files
             .as_ref()
@@ -625,12 +596,10 @@ impl App {
         {
             let review = review_badge(count, area.width < theme::NARROW_WIDTH);
             if reserved + review.width() <= usize::from(area.width) {
-                reserved += review.width();
                 spans.push(review);
                 keys.push(Some(KeyCode::Char('S')));
             }
         }
-        spans.insert(0, self.agent_span(area.width, reserved));
         spans.extend([space, help]);
         keys.extend([Some(KeyCode::Char(' ')), Some(KeyCode::Char('?'))]);
         let line = Line::from(spans);
@@ -681,8 +650,6 @@ impl App {
         theme::paint(frame, area, theme::BASE);
         theme::paint(frame, header, theme::BAR);
         let mut spans = self.tab_spans(header.width);
-        let tab_width = spans.iter().map(Span::width).sum();
-        spans.insert(0, self.agent_span(header.width, tab_width));
         if let Some(branch) = &self.overlay.capture.context.git_branch {
             let label = Span::raw(format!(" · {}", display_text(branch)));
             if spans.iter().map(Span::width).sum::<usize>() + label.width()
@@ -999,11 +966,7 @@ mod tests {
 
         let status = screen(&mut app);
         let header = status.lines().next().unwrap();
-        assert!(
-            header.contains("agy·idle") && header.contains("3 Files") && header.contains("· main")
-        );
-        assert!(!header.contains(root.path().to_str().unwrap()));
-        assert!(!header.contains("Review"));
+        assert_eq!(header.trim(), "1 Refs  2 Git  3 Files  · main");
         let footer = status.lines().last().unwrap();
         assert!(footer.starts_with(" src/code.rs · Ln 2/3 · 1 sel"));
         assert!(footer.ends_with(" Review 1  Space "));
@@ -1943,16 +1906,19 @@ mod tests {
         let mut terminal = phone();
         let hud = phone_draw(&mut app, &mut terminal);
         let hud = hud.lines().last().unwrap();
-        for text in ["1R", "2G", "3F", "Space ?"] {
-            assert!(hud.contains(text), "{hud}");
-        }
+        assert_eq!(hud.trim(), "1R  2G  3F  Space ?");
         click(&mut app, Position::new(hud.find("3F").unwrap() as u16, 31));
         assert_eq!(app.tab, Tab::Files);
         press(&mut app, KeyCode::Char('a'));
         let screen = phone_draw(&mut app, &mut terminal);
         let header = screen.lines().next().unwrap();
-        assert!(header.contains("1R") && header.contains("2G") && header.contains("3F"));
-        assert!(!header.contains("a-very-long-git-branch"));
+        assert_eq!(header.trim_end(), " 1R  2G  3F");
+        click(&mut app, Position::new(5, 0));
+        assert_eq!(app.tab, Tab::Git);
+        phone_draw(&mut app, &mut terminal);
+        click(&mut app, Position::new(9, 0));
+        assert_eq!(app.tab, Tab::Files);
+        phone_draw(&mut app, &mut terminal);
         assert!(
             screen
                 .lines()
