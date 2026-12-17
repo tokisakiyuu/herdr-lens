@@ -12,8 +12,8 @@ use ratatui::{
     buffer::CellWidth,
     layout::{Position, Rect},
     style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, BorderType, List, ListItem, ListState, Padding, Paragraph},
+    text::Line,
+    widgets::{List, ListItem, ListState},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -38,13 +38,6 @@ pub(super) enum Action {
     },
 }
 
-#[derive(Default)]
-struct Tooltip {
-    area: Rect,
-    tooltip_open: Option<Rect>,
-    tooltip_copy: Option<Rect>,
-}
-
 pub struct References {
     occurrences: Vec<Reference>,
     entries: Vec<(usize, usize)>,
@@ -55,7 +48,7 @@ pub struct References {
     browser_access: BrowserAccess,
     snapshot_area: Rect,
     drawer_area: Rect,
-    tooltip: Tooltip,
+    tooltip: Rect,
     list_hit: ListHit,
     drawer_rows: Vec<Option<usize>>,
     drawer_state: ListState,
@@ -93,7 +86,7 @@ impl References {
             list_focused: false,
             snapshot_area: Rect::default(),
             drawer_area: Rect::default(),
-            tooltip: Tooltip::default(),
+            tooltip: Rect::default(),
             list_hit: ListHit::default(),
             drawer_rows: Vec::new(),
             drawer_state: ListState::default(),
@@ -203,42 +196,12 @@ impl References {
         })
     }
 
-    fn can_open(&self, target: &Target) -> bool {
-        match target {
-            Target::Url(url) => is_http_url(url) && self.browser_access == BrowserAccess::Allowed,
-            Target::File { .. } => true,
-        }
-    }
-
     pub(super) fn tooltip_contains(&self, at: Position) -> bool {
-        self.tooltip.area.contains(at)
+        self.tooltip.contains(at)
     }
 
     pub fn mouse(&mut self, action: mouse::Action, at: Position) -> Action {
-        self.mouse_with_output(action, at, io::stdout())
-    }
-
-    fn mouse_with_output(
-        &mut self,
-        action: mouse::Action,
-        at: Position,
-        output: impl io::Write,
-    ) -> Action {
         if action == mouse::Action::Click && self.tooltip_contains(at) {
-            if self
-                .tooltip
-                .tooltip_copy
-                .is_some_and(|area| area.contains(at))
-            {
-                return self.copy_current(output);
-            }
-            if self
-                .tooltip
-                .tooltip_open
-                .is_some_and(|area| area.contains(at))
-            {
-                return self.open_current();
-            }
             return Action::None;
         }
         if self.drawer_area.contains(at) {
@@ -449,86 +412,37 @@ impl References {
         }
     }
 
-    fn draw_tooltip(&self, frame: &mut Frame, area: Rect, hud_y: u16) -> Tooltip {
+    fn draw_tooltip(&self, frame: &mut Frame, area: Rect, hud_y: u16) -> Rect {
         let Some(reference) = self.current() else {
-            return Tooltip::default();
+            return Rect::default();
         };
-        if area.width < 8 || area.height < 3 || reference.y >= area.height {
-            return Tooltip::default();
+        if area.is_empty() || reference.y >= area.height {
+            return Rect::default();
         }
-        let anchor = area.y + reference.y.min(area.height - 1);
-        let first = if (area.y..anchor).contains(&hud_y) {
-            hud_y + 1
-        } else {
-            area.y
+        let anchor = area.y + reference.y;
+        let below = anchor + 1..area.bottom();
+        let above = (area.y..anchor).rev();
+        let Some(y) = below.chain(above).find(|&y| y != hud_y) else {
+            return Rect::default();
         };
-        let last = if (anchor + 1..area.bottom()).contains(&hud_y) {
-            hud_y
-        } else {
-            area.bottom()
-        };
-        let room_above = anchor - first;
-        let room_below = last - anchor - 1;
-        let room = room_above.max(room_below);
-        if room < 3 {
-            return Tooltip::default();
-        }
+
         let target = display_text(&reference.target.to_string());
-        let can_open = self.can_open(&reference.target);
-        let open = "Enter open";
-        let separator = " · ";
-        let copy = "y copy";
-        let copy_offset = if can_open {
-            open.width() + separator.width()
+        let padded = target.width() + 2 <= usize::from(area.width);
+        let width =
+            (target.width() + if padded { 2 } else { 0 }).min(usize::from(area.width)) as u16;
+        let x = area
+            .x
+            .saturating_add(reference.columns.start)
+            .min(area.right() - width);
+        let bubble = Rect::new(x, y, width, 1);
+        let text = if padded {
+            format!(" {target} ")
         } else {
-            0
+            target
         };
-        let hint_width = copy_offset + copy.width();
-        let width = (target.width().max(hint_width) + 4)
-            .min(usize::from(area.width))
-            .min(76);
-        let show_hint = room > 3 && hint_width <= width - 4;
-        let mut lines: Vec<_> = theme::wrap_text(
-            &target,
-            width - 4,
-            usize::from(room - 2 - u16::from(show_hint)),
-        )
-        .into_iter()
-        .map(|text| Line::styled(text, Style::new().fg(theme::TEXT)))
-        .collect();
-        if show_hint {
-            let style = Style::new().fg(theme::BLUE);
-            let mut actions = Vec::new();
-            if can_open {
-                actions.extend([Span::styled(open, style), Span::styled(separator, style)]);
-            }
-            actions.push(Span::styled(copy, style));
-            lines.push(Line::from(actions));
-        }
-        let height = lines.len() as u16 + 2;
-        let x =
-            (area.x + reference.columns.start.min(area.width - 1)).min(area.right() - width as u16);
-        let y = if room_below >= height {
-            anchor + 1
-        } else {
-            anchor - height
-        };
-        let bubble = Rect::new(x, y, width as u16, height);
-        theme::paint(frame, bubble, theme::PANEL);
-        let border = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(reference_color(reference.target.kind())))
-            .padding(Padding::horizontal(1));
-        let inner = border.inner(bubble);
-        let hint_y = inner.bottom() - 1;
-        frame.render_widget(Paragraph::new(lines).block(border), bubble);
-        Tooltip {
-            area: bubble,
-            tooltip_open: (show_hint && can_open)
-                .then(|| Rect::new(inner.x, hint_y, open.width() as u16, 1)),
-            tooltip_copy: show_hint
-                .then(|| Rect::new(inner.x + copy_offset as u16, hint_y, copy.width() as u16, 1)),
-        }
+        theme::paint(frame, bubble, theme::MODAL);
+        frame.render_widget(Line::styled(text, Style::new().fg(theme::TEXT)), bubble);
+        bubble
     }
 
     fn draw_list(&mut self, frame: &mut Frame, area: Rect, base: Option<&Path>, wrap: bool) {
@@ -901,254 +815,121 @@ mod tests {
     }
 
     #[test]
-    fn tooltip_click_dispatches_copy_and_open_for_a_file() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().canonicalize().unwrap().join("demo.rs");
-        std::fs::write(&path, "fn main() {}").unwrap();
-        let capture = PaneCapture {
-            context: SessionContext {
-                cwd: Some(path.parent().unwrap().into()),
-                ..Default::default()
-            },
-            snapshot: parse_frame(80, 12, "demo.rs:1").unwrap(),
-        };
-        let mut view = References::new(&capture);
-        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
-        terminal
-            .draw(|frame| view.draw(frame, frame.area(), &capture, 11))
-            .unwrap();
-        let copy = view.tooltip.tooltip_copy.unwrap();
-        let open = view.tooltip.tooltip_open.unwrap();
-        let buffer = terminal.backend().buffer();
-        for (area, expected) in [(copy, "y copy"), (open, "Enter open")] {
-            let rendered: String = (area.x..area.right())
-                .map(|x| buffer[(x, area.y)].symbol())
-                .collect();
-            assert_eq!(rendered, expected);
-        }
-
-        let mut output = Vec::new();
-        let click = |view: &mut References, area: Rect, output: &mut Vec<u8>| {
-            view.mouse_with_output(mouse::Action::Click, Position::new(area.x, area.y), output)
-        };
-        assert!(
-            matches!(click(&mut view, copy, &mut output), Action::Notice(message)
-            if message == "Sent target to terminal clipboard.")
-        );
-        let mut expected = Vec::new();
-        copy_target(format!("{}:1", path.display()), &mut expected).unwrap();
-        assert_eq!(output, expected);
-        output.clear();
-        assert!(
-            matches!(click(&mut view, open, &mut output), Action::OpenFile { path: opened, .. }
-            if opened == path)
-        );
-        assert!(output.is_empty());
-
-        let body = view.tooltip.area;
-        let cursor = view.cursor();
-        for at in [
-            Position::new(body.x + 2, body.y + 1),
-            Position::new(body.x, body.y),
-            Position::new(body.x + 1, body.y + 1),
-            Position::new(open.right() + 1, open.y),
-        ] {
-            assert!(matches!(
-                view.mouse_with_output(mouse::Action::Click, at, &mut output),
-                Action::None
-            ));
-            assert_eq!(view.cursor(), cursor);
-            assert!(output.is_empty());
-        }
-    }
-
-    #[test]
-    fn tooltip_click_in_ssh_copies_only_on_the_copy_label() {
-        let url = "https://example.test";
-        let capture = PaneCapture {
-            context: SessionContext::default(),
-            snapshot: parse_frame(50, 10, url).unwrap(),
-        };
-        let mut view = References::new(&capture);
-        view.browser_access = BrowserAccess::Ssh;
-        let mut terminal = Terminal::new(TestBackend::new(50, 10)).unwrap();
-        terminal
-            .draw(|frame| view.draw(frame, frame.area(), &capture, 9))
-            .unwrap();
-        assert!(view.tooltip.tooltip_open.is_none());
-        let copy = view.tooltip.tooltip_copy.unwrap();
-        let body = view.tooltip.area;
-        let mut expected = Vec::new();
-        copy_target(url, &mut expected).unwrap();
-        let mut output = Vec::new();
-        let at = Position::new(copy.x + 2, copy.y);
-        assert!(
-            matches!(view.mouse_with_output(mouse::Action::Click, at, &mut output), Action::Notice(message)
-            if message == "Sent target to terminal clipboard.")
-        );
-        assert_eq!(output, expected);
-        output.clear();
-        let cursor = view.cursor();
-        let at = Position::new(body.x + 2, body.y + 1);
-        assert!(matches!(
-            view.mouse_with_output(mouse::Action::Click, at, &mut output),
-            Action::None
-        ));
-        assert!(output.is_empty());
-        assert_eq!(view.cursor(), cursor);
-    }
-
-    #[test]
-    fn ssh_enter_shows_notice_and_tooltip_only_offers_copy() {
-        let capture = PaneCapture {
-            context: SessionContext::default(),
-            snapshot: parse_frame(50, 10, "https://example.test").unwrap(),
-        };
-        let mut view = References::new(&capture);
-        view.browser_access = BrowserAccess::Ssh;
-        let key = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-        assert!(matches!(
-            view.handle_key(key),
-            Action::Notice(message) if message == "Opening URLs is disabled over SSH (press y to copy)."
-        ));
-        let mut terminal = Terminal::new(TestBackend::new(50, 10)).unwrap();
-        terminal
-            .draw(|frame| {
-                view.draw_tooltip(frame, frame.area(), 9);
-            })
-            .unwrap();
-        let row = terminal.backend().buffer().content()[150..200]
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect::<String>();
-        assert!(row.contains("y copy"));
-        assert!(!row.contains("Enter"));
-    }
-
-    #[test]
-    fn tooltip_keeps_its_borders_when_both_edges_cut_wide_snapshot_glyphs() {
+    fn tooltip_is_a_single_borderless_row_and_clicks_keep_the_selection() {
         let capture = PaneCapture {
             context: SessionContext::default(),
             snapshot: parse_frame(
-                42,
-                10,
-                "\x1b[1;8Hhttps://x.test\x1b[3;1H\x1b[44m算这样设\x1b[3;30H🙂Z",
+                40,
+                5,
+                "\x1b[2;3H\x1b]8;;https://test.example\x07link\x1b]8;;\x07",
             )
             .unwrap(),
         };
         let mut view = References::new(&capture);
-        view.browser_access = BrowserAccess::Allowed;
-        let mut terminal = Terminal::new(TestBackend::new(42, 10)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
         terminal
-            .draw(|frame| {
-                let area = frame.area();
-                view.draw_snapshot(frame, area, &capture.snapshot);
-                let buffer = frame.buffer_mut();
-                for head in [6, 29] {
-                    assert_eq!(buffer[(head + 1, 2)].symbol(), " ");
-                    assert_eq!(buffer[(head + 1, 2)].style(), buffer[(head, 2)].style());
-                }
-            })
+            .draw(|frame| view.draw(frame, frame.area(), &capture, 4))
             .unwrap();
-        terminal
-            .draw(|frame| view.draw(frame, frame.area(), &capture, 9))
-            .unwrap();
+        let bubble = view.tooltip;
+        assert_eq!(bubble, Rect::new(2, 2, 22, 1));
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(6, 2)].symbol(), " ");
-        assert_eq!(buffer[(6, 2)].bg, theme::PANEL);
-        assert_eq!(buffer[(7, 1)].symbol(), "╭");
-        assert_eq!(buffer[(7, 2)].symbol(), "│");
-        assert_eq!(buffer[(29, 2)].symbol(), "│");
-        assert_eq!(buffer[(30, 2)].symbol(), " ");
-        assert_eq!(buffer[(31, 2)].symbol(), "Z");
+        let row: String = (bubble.x..bubble.right())
+            .map(|x| buffer[(x, bubble.y)].symbol())
+            .collect();
+        assert_eq!(row, " https://test.example ");
+        assert_eq!(buffer[(3, 2)].fg, theme::TEXT);
+        assert_eq!(buffer[(3, 2)].bg, theme::MODAL);
+        assert_ne!(buffer[(3, 3)].bg, theme::MODAL);
+        let cursor = view.cursor();
+        for x in [bubble.x, bubble.x + 2, bubble.right() - 1] {
+            assert!(matches!(
+                view.mouse(mouse::Action::Click, Position::new(x, bubble.y)),
+                Action::None
+            ));
+            assert_eq!(view.cursor(), cursor);
+        }
     }
 
     #[test]
-    fn tooltip_has_type_colored_rounded_edges_and_padded_text() {
+    fn tooltip_keeps_a_ninety_column_url_on_one_line_and_shifts_left() {
+        let target = format!("https://example.test/{}", "x".repeat(69));
+        assert_eq!(target.width(), 90);
         let capture = PaneCapture {
             context: SessionContext::default(),
-            snapshot: parse_frame(40, 10, "[2;3H]8;;https://test.examplelink]8;;").unwrap(),
+            snapshot: parse_frame(
+                100,
+                4,
+                &format!("\x1b[2;85H\x1b]8;;{target}\x07link\x1b]8;;\x07"),
+            )
+            .unwrap(),
         };
         let mut view = References::new(&capture);
-        view.browser_access = BrowserAccess::Allowed;
-        let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
-        for (target, color, first_character) in [
-            (Target::Url("https://test.example".into()), theme::CYAN, "h"),
-            (
-                Target::File {
-                    path: "/file.rs".into(),
-                    location: FileLocation {
-                        row: Some(4),
-                        col: Some(2),
-                        ..FileLocation::default()
-                    },
-                },
-                theme::AMBER,
-                "/",
-            ),
-            (
-                Target::File {
-                    path: "/file.rs".into(),
-                    location: FileLocation::default(),
-                },
-                theme::GREEN,
-                "/",
-            ),
-        ] {
-            view.occurrences[0].target = target;
-            terminal
-                .draw(|frame| {
-                    view.draw_tooltip(frame, frame.area(), 9);
-                })
-                .unwrap();
-            let buffer = terminal.backend().buffer();
-            assert_eq!(buffer[(2, 2)].symbol(), "╭");
-            assert_eq!(buffer[(2, 2)].fg, color);
-            assert_eq!(buffer[(2, 5)].symbol(), "╰");
-            assert_eq!(buffer[(3, 3)].symbol(), " ");
-            assert_eq!(buffer[(4, 3)].symbol(), first_character);
-            assert_eq!(buffer[(4, 3)].bg, theme::PANEL);
-            assert_eq!(buffer[(4, 4)].symbol(), "E");
-            assert_eq!(buffer[(4, 1)].bg, Color::Reset);
-            assert_eq!(buffer[(4, 9)].bg, Color::Reset);
-        }
+        let mut terminal = Terminal::new(TestBackend::new(100, 4)).unwrap();
+        terminal
+            .draw(|frame| view.draw(frame, frame.area(), &capture, 0))
+            .unwrap();
+        assert_eq!(view.tooltip, Rect::new(8, 2, 92, 1));
+        let buffer = terminal.backend().buffer();
+        let row: String = (0..100).map(|x| buffer[(x, 2)].symbol()).collect();
+        assert_eq!(row.trim(), target);
+        assert!((0..100).all(|x| buffer[(x, 3)].bg != theme::MODAL));
     }
 
     #[test]
-    fn tooltip_fits_above_cursor_and_hud_and_hides_in_tiny_areas() {
+    fn tooltip_fills_available_width_and_uses_the_only_row_away_from_the_hud() {
         let capture = PaneCapture {
             context: SessionContext::default(),
-            snapshot: parse_frame(20, 6, "[4;20H]8;;https://test.example/宽字符x").unwrap(),
+            snapshot: parse_frame(
+                20,
+                3,
+                "\x1b[2;18H\x1b]8;;https://example.test\x07x\x1b]8;;\x07",
+            )
+            .unwrap(),
         };
-        let view = References::new(&capture);
-        let mut terminal = Terminal::new(TestBackend::new(12, 6)).unwrap();
+        let mut view = References::new(&capture);
+        view.browser_access = BrowserAccess::Ssh;
+        let mut terminal = Terminal::new(TestBackend::new(12, 3)).unwrap();
+        terminal
+            .draw(|frame| view.draw(frame, frame.area(), &capture, 2))
+            .unwrap();
+        assert_eq!(view.tooltip, Rect::new(0, 0, 12, 1));
+        let buffer = terminal.backend().buffer();
+        let text: String = (0..12).map(|x| buffer[(x, 0)].symbol()).collect();
+        assert_eq!(text, "https://exam");
+        assert_ne!(buffer[(0, 2)].bg, theme::MODAL);
+        assert!(
+            matches!(view.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::Notice(message) if message.contains("over SSH"))
+        );
         terminal
             .draw(|frame| {
-                view.draw_tooltip(frame, Rect::new(2, 0, 8, 6), 5);
+                assert!(
+                    view.draw_tooltip(frame, Rect::new(0, 0, 12, 2), 0)
+                        .is_empty()
+                );
             })
             .unwrap();
-        let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(2, 0)].symbol(), "╭");
-        assert_eq!(buffer[(9, 2)].symbol(), "╯");
-        assert_eq!(buffer[(7, 1)].symbol(), "…");
-        assert_eq!(buffer[(9, 3)].bg, Color::Reset);
-        assert_eq!(buffer[(9, 5)].bg, Color::Reset);
+    }
 
-        for area in [Rect::new(2, 0, 7, 6), Rect::new(2, 1, 8, 3)] {
-            terminal
-                .draw(|frame| {
-                    view.draw_tooltip(frame, area, 4);
-                })
-                .unwrap();
-            assert!(
-                terminal
-                    .backend()
-                    .buffer()
-                    .content()
-                    .iter()
-                    .all(|cell| cell.symbol() == " ")
-            );
-        }
+    #[test]
+    fn tooltip_clears_wide_glyphs_crossing_either_edge() {
+        let capture = PaneCapture {
+            context: SessionContext::default(),
+            snapshot: parse_frame(35, 4, "\x1b[1;8Hhttps://x.test\x1b[2;7H设\x1b[2;23H🙂Z")
+                .unwrap(),
+        };
+        let mut view = References::new(&capture);
+        let mut terminal = Terminal::new(TestBackend::new(35, 4)).unwrap();
+        terminal
+            .draw(|frame| view.draw(frame, frame.area(), &capture, 3))
+            .unwrap();
+        assert_eq!(view.tooltip, Rect::new(7, 1, 16, 1));
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(6, 1)].symbol(), " ");
+        assert_eq!(buffer[(7, 1)].bg, theme::MODAL);
+        assert_eq!(buffer[(22, 1)].bg, theme::MODAL);
+        assert_eq!(buffer[(23, 1)].symbol(), " ");
+        assert_eq!(buffer[(24, 1)].symbol(), "Z");
     }
 
     #[test]

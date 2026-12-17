@@ -2101,7 +2101,7 @@ mod tests {
     }
 
     #[test]
-    fn mouse_refs_selects_snapshot_and_drawer_links_and_opens_from_a_tooltip() {
+    fn mouse_refs_selects_snapshot_and_drawer_links_and_ignores_the_tooltip() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("first.rs"), "first").unwrap();
         fs::write(root.path().join("other.rs"), "second").unwrap();
@@ -2123,10 +2123,10 @@ mod tests {
         assert!(screen(&mut app).contains("other.rs:1"));
 
         press(&mut app, KeyCode::Char('1'));
-        let at = hit_text(&mut app, "Enter open");
-        click(&mut app, at);
-        assert_eq!(app.tab, Tab::Files);
-        press(&mut app, KeyCode::Char('1'));
+        let at = hit_text(&mut app, "other.rs:1");
+        click(&mut app, Position::new(at.x, at.y + 1));
+        assert_eq!(app.tab, Tab::Refs);
+        assert_eq!(app.refs.cursor(), Some(Position::new(3, 7)));
         press(&mut app, KeyCode::Char('v'));
         let found = screen(&mut app);
         let row = found
