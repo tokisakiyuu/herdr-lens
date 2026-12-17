@@ -248,14 +248,6 @@ impl Context {
             }
             rows.push(Row::new(&[("S", Char('S'))], "Send review & close"));
         }
-        rows.push(Row::new(
-            &[
-                ("1 Refs", Char('1')),
-                ("2 Git", Char('2')),
-                ("3 Files", Char('3')),
-            ],
-            "",
-        ));
         rows.push(Row::new(&[("r", Char('r'))], "Refresh"));
         rows.push(Row::new(&[("q", Char('q'))], "Quit"));
         rows
@@ -384,12 +376,12 @@ mod tests {
             Some(KeyCode::Char('r'))
         );
         assert_eq!(
-            menu.key_at(Position::new(9, bottom - 3)),
-            Some(KeyCode::Char('2'))
+            menu.key_at(Position::new(2, bottom - 3)),
+            Some(KeyCode::Char('S'))
         );
         assert_eq!(
-            menu.key_at(Position::new(15, bottom - 3)),
-            Some(KeyCode::Char('3'))
+            menu.key_at(Position::new(2, bottom - 4)),
+            Some(KeyCode::Char('p'))
         );
     }
 }
