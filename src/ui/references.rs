@@ -420,28 +420,56 @@ impl References {
             return Rect::default();
         }
         let anchor = area.y + reference.y;
-        let below = anchor + 1..area.bottom();
-        let above = (area.y..anchor).rev();
-        let Some(y) = below.chain(above).find(|&y| y != hud_y) else {
-            return Rect::default();
+        let top = if (area.y..anchor).contains(&hud_y) {
+            hud_y + 1
+        } else {
+            area.y
         };
+        let bottom = if (anchor + 1..area.bottom()).contains(&hud_y) {
+            hud_y
+        } else {
+            area.bottom()
+        };
+        let above = anchor - top;
+        let below = bottom - anchor - 1;
+        let room = above.max(below);
+        if room == 0 {
+            return Rect::default();
+        }
 
         let target = display_text(&reference.target.to_string());
-        let padded = target.width() + 2 <= usize::from(area.width);
-        let width =
-            (target.width() + if padded { 2 } else { 0 }).min(usize::from(area.width)) as u16;
-        let x = area
-            .x
-            .saturating_add(reference.columns.start)
-            .min(area.right() - width);
-        let bubble = Rect::new(x, y, width, 1);
-        let text = if padded {
-            format!(" {target} ")
+        let available = usize::from(area.width);
+        let target_width = target.width();
+        let (x, width, lines) = if target_width + 2 <= available {
+            let width = (target_width + 2) as u16;
+            let x = area
+                .x
+                .saturating_add(reference.columns.start)
+                .min(area.right() - width);
+            (x, width, vec![format!(" {target} ")])
+        } else if target_width <= available {
+            (area.x, target_width as u16, vec![target])
         } else {
-            target
+            (
+                area.x,
+                area.width,
+                theme::wrap_text(&target, available, usize::from(room)),
+            )
         };
+        let height = lines.len() as u16;
+        let y = if below >= height {
+            anchor + 1
+        } else {
+            anchor - height
+        };
+        let bubble = Rect::new(x, y, width, height);
         theme::paint(frame, bubble, theme::MODAL);
-        frame.render_widget(Line::styled(text, Style::new().fg(theme::TEXT)), bubble);
+        for (offset, line) in lines.into_iter().enumerate() {
+            frame.render_widget(
+                Line::styled(line, Style::new().fg(theme::TEXT)),
+                Rect::new(x, y + offset as u16, width, 1),
+            );
+        }
         bubble
     }
 
@@ -851,9 +879,9 @@ mod tests {
     }
 
     #[test]
-    fn tooltip_keeps_a_ninety_column_url_on_one_line_and_shifts_left() {
-        let target = format!("https://example.test/{}", "x".repeat(69));
-        assert_eq!(target.width(), 90);
+    fn tooltip_keeps_an_eighty_column_url_on_one_line_and_shifts_left() {
+        let target = format!("https://example.test/{}", "x".repeat(59));
+        assert_eq!(target.width(), 80);
         let capture = PaneCapture {
             context: SessionContext::default(),
             snapshot: parse_frame(
@@ -868,11 +896,63 @@ mod tests {
         terminal
             .draw(|frame| view.draw(frame, frame.area(), &capture, 0))
             .unwrap();
-        assert_eq!(view.tooltip, Rect::new(8, 2, 92, 1));
+        assert_eq!(view.tooltip, Rect::new(18, 2, 82, 1));
         let buffer = terminal.backend().buffer();
         let row: String = (0..100).map(|x| buffer[(x, 2)].symbol()).collect();
         assert_eq!(row.trim(), target);
         assert!((0..100).all(|x| buffer[(x, 3)].bg != theme::MODAL));
+    }
+
+    #[test]
+    fn tooltip_wraps_an_overwide_url_across_three_full_width_rows() {
+        let target = format!("https://example.test/{}", "abc".repeat(33));
+        assert_eq!(target.width(), 120);
+        let capture = PaneCapture {
+            context: SessionContext::default(),
+            snapshot: parse_frame(
+                50,
+                6,
+                &format!("\x1b[4;40H\x1b]8;;{target}\x07link\x1b]8;;\x07"),
+            )
+            .unwrap(),
+        };
+        let mut view = References::new(&capture);
+        let mut terminal = Terminal::new(TestBackend::new(50, 6)).unwrap();
+        terminal
+            .draw(|frame| view.draw(frame, frame.area(), &capture, 5))
+            .unwrap();
+        assert_eq!(view.tooltip, Rect::new(0, 0, 50, 3));
+        let buffer = terminal.backend().buffer();
+        for (y, expected) in target.as_bytes().chunks(50).enumerate() {
+            let row: String = (0..50).map(|x| buffer[(x, y as u16)].symbol()).collect();
+            assert_eq!(row.trim_end(), str::from_utf8(expected).unwrap());
+            assert_eq!(buffer[(49, y as u16)].bg, theme::MODAL);
+        }
+        assert_eq!(buffer[(39, 3)].symbol(), "l");
+        assert_ne!(buffer[(49, 5)].bg, theme::MODAL);
+    }
+
+    #[test]
+    fn tooltip_places_an_almost_full_width_target_flush_left_without_padding() {
+        let target = "https://example.test";
+        assert_eq!(target.width(), 20);
+        let capture = PaneCapture {
+            context: SessionContext::default(),
+            snapshot: parse_frame(
+                21,
+                3,
+                &format!("\x1b[2;2H\x1b]8;;{target}\x07link\x1b]8;;\x07"),
+            )
+            .unwrap(),
+        };
+        let mut view = References::new(&capture);
+        let mut terminal = Terminal::new(TestBackend::new(21, 3)).unwrap();
+        terminal
+            .draw(|frame| view.draw(frame, frame.area(), &capture, 0))
+            .unwrap();
+        assert_eq!(view.tooltip, Rect::new(0, 2, 20, 1));
+        assert_eq!(terminal.backend().buffer()[(0, 2)].symbol(), "h");
+        assert_ne!(terminal.backend().buffer()[(20, 2)].bg, theme::MODAL);
     }
 
     #[test]
@@ -895,7 +975,7 @@ mod tests {
         assert_eq!(view.tooltip, Rect::new(0, 0, 12, 1));
         let buffer = terminal.backend().buffer();
         let text: String = (0..12).map(|x| buffer[(x, 0)].symbol()).collect();
-        assert_eq!(text, "https://exam");
+        assert_eq!(text, "https://exa…");
         assert_ne!(buffer[(0, 2)].bg, theme::MODAL);
         assert!(
             matches!(view.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
