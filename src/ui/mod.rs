@@ -248,7 +248,7 @@ impl App {
         }
         match self.tab {
             Tab::Refs => {
-                if action == Click {
+                if action == Click && !self.refs.tooltip_contains(at) {
                     self.status = None;
                 }
                 let action = self.refs.mouse(action, at);

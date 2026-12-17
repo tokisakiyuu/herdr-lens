@@ -211,6 +211,10 @@ impl References {
         }
     }
 
+    pub(super) fn tooltip_contains(&self, at: Position) -> bool {
+        self.tooltip.area.contains(at)
+    }
+
     pub fn mouse(&mut self, action: mouse::Action, at: Position) -> Action {
         self.mouse_with_output(action, at, io::stdout())
     }
@@ -221,7 +225,7 @@ impl References {
         at: Position,
         output: impl io::Write,
     ) -> Action {
-        if action == mouse::Action::Click && self.tooltip.area.contains(at) {
+        if action == mouse::Action::Click && self.tooltip_contains(at) {
             if self
                 .tooltip
                 .tooltip_copy
@@ -233,13 +237,10 @@ impl References {
                 .tooltip
                 .tooltip_open
                 .is_some_and(|area| area.contains(at))
-                || self
-                    .current()
-                    .is_some_and(|reference| self.can_open(&reference.target))
             {
                 return self.open_current();
             }
-            return self.copy_current(output);
+            return Action::None;
         }
         if self.drawer_area.contains(at) {
             match action {
@@ -885,10 +886,26 @@ mod tests {
             if opened == path)
         );
         assert!(output.is_empty());
+
+        let body = view.tooltip.area;
+        let cursor = view.cursor();
+        for at in [
+            Position::new(body.x + 2, body.y + 1),
+            Position::new(body.x, body.y),
+            Position::new(body.x + 1, body.y + 1),
+            Position::new(open.right() + 1, open.y),
+        ] {
+            assert!(matches!(
+                view.mouse_with_output(mouse::Action::Click, at, &mut output),
+                Action::None
+            ));
+            assert_eq!(view.cursor(), cursor);
+            assert!(output.is_empty());
+        }
     }
 
     #[test]
-    fn tooltip_click_copies_in_ssh_including_the_target_text() {
+    fn tooltip_click_in_ssh_copies_only_on_the_copy_label() {
         let url = "https://example.test";
         let capture = PaneCapture {
             context: SessionContext::default(),
@@ -905,17 +922,22 @@ mod tests {
         let body = view.tooltip.area;
         let mut expected = Vec::new();
         copy_target(url, &mut expected).unwrap();
-        for at in [
-            Position::new(copy.x + 2, copy.y),
-            Position::new(body.x + 2, body.y + 1),
-        ] {
-            let mut output = Vec::new();
-            assert!(
-                matches!(view.mouse_with_output(mouse::Action::Click, at, &mut output), Action::Notice(message)
-                if message == "Sent target to terminal clipboard.")
-            );
-            assert_eq!(output, expected);
-        }
+        let mut output = Vec::new();
+        let at = Position::new(copy.x + 2, copy.y);
+        assert!(
+            matches!(view.mouse_with_output(mouse::Action::Click, at, &mut output), Action::Notice(message)
+            if message == "Sent target to terminal clipboard.")
+        );
+        assert_eq!(output, expected);
+        output.clear();
+        let cursor = view.cursor();
+        let at = Position::new(body.x + 2, body.y + 1);
+        assert!(matches!(
+            view.mouse_with_output(mouse::Action::Click, at, &mut output),
+            Action::None
+        ));
+        assert!(output.is_empty());
+        assert_eq!(view.cursor(), cursor);
     }
 
     #[test]
