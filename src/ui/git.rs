@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{HighlightSpacing, List, ListItem, ListState, Paragraph, Wrap},
 };
 
 use unicode_width::UnicodeWidthStr;
@@ -61,8 +61,6 @@ pub(super) struct GitView {
     notice: Option<String>,
     list_hit: ListHit,
     detail_area: Rect,
-    display_rows: Vec<usize>,
-    display_list: ListState,
 }
 
 impl GitView {
@@ -83,8 +81,6 @@ impl GitView {
             notice: None,
             list_hit: ListHit::default(),
             detail_area: Rect::default(),
-            display_rows: Vec::new(),
-            display_list: ListState::default(),
         };
         view.refresh(context);
         view
@@ -292,9 +288,9 @@ impl GitView {
         if let Some(row) = self.list_hit.row(at) {
             match action {
                 mouse::Action::Click => {
-                    if let Some(row) = self.display_rows.get(row).copied() {
+                    if let Some(entry) = self.rows.get(row).copied() {
                         self.notice = None;
-                        match self.rows[row] {
+                        match entry {
                             ListRow::Header(group) => {
                                 self.fold_group(group, !self.collapsed.contains(&group))
                             }
@@ -307,9 +303,7 @@ impl GitView {
                         }
                     }
                 }
-                mouse::Action::Scroll(delta) => {
-                    self.list_hit.scroll(delta, self.display_rows.len())
-                }
+                mouse::Action::Scroll(delta) => self.list_hit.scroll(delta, self.rows.len()),
                 _ => {}
             }
         } else if self.detail_area.contains(at) {
@@ -515,87 +509,78 @@ impl GitView {
             "Changes"
         };
         let area = theme::section(frame, panel, title, theme::PANEL);
-        let mut items = Vec::with_capacity(self.rows.len());
-        self.display_rows.clear();
-        let mut selected_row = None;
-        for (row, entry) in self.rows.iter().copied().enumerate() {
-            let selected = self.list.selected() == Some(row);
-            if selected {
-                selected_row = Some(items.len());
-            }
-            let change = match entry {
-                ListRow::Header(group) => {
-                    let title =
-                        self.section_title(group, usize::from(area.width.saturating_sub(2)));
-                    items.push(ListItem::new(Line::styled(
-                        title,
+        let width = usize::from(area.width.saturating_sub(2));
+        let items: Vec<_> = self
+            .rows
+            .iter()
+            .map(|&entry| {
+                let line = match entry {
+                    ListRow::Header(group) => Line::styled(
+                        self.section_title(group, width),
                         Style::new().fg(theme::CYAN).bold(),
-                    )));
-                    self.display_rows.push(row);
-                    continue;
-                }
-                ListRow::File(group, index) => &self.group_changes(group)[index],
-            };
-            let stats = match change.stats {
-                Stats::Lines { added, removed } => vec![
-                    Span::styled(format!(" +{added}"), Style::new().fg(theme::GREEN)),
-                    Span::styled(format!("/-{removed} "), Style::new().fg(theme::RED)),
-                ],
-                Stats::Binary => vec![Span::styled(" bin ", Style::new().fg(theme::MUTED))],
-                Stats::Unknown => vec![Span::raw(" ")],
-            };
-            let badge = match change.group {
-                Group::Staged => theme::GREEN,
-                Group::Unstaged => theme::AMBER,
-                Group::Untracked => theme::CYAN,
-                Group::Commit => theme::BLUE,
-            };
-            let mut spans = vec![Span::styled(
-                change.badge.to_string(),
-                Style::new().fg(badge).bold(),
-            )];
-            spans.extend(stats);
-            let mut name = display_text(&change.path.to_string_lossy());
-            if let Some(original) = &change.original {
-                name.push_str(" ← ");
-                name.push_str(&display_text(&original.to_string_lossy()));
-            }
-            let wrapped = if self.narrow {
-                let prefix = spans.iter().map(Span::width).sum::<usize>();
-                let width = usize::from(area.width).saturating_sub(prefix + 2).max(1);
-                theme::wrap_text(&name, width, usize::MAX)
-            } else {
-                vec![name]
-            };
-            let mut lines = wrapped.into_iter();
-            spans.push(Span::raw(lines.next().unwrap_or_default()));
-            items.push(ListItem::new(Line::from(spans)));
-            self.display_rows.push(row);
-            for line in lines {
-                let style = if selected {
-                    theme::SELECTION
-                } else {
-                    Style::new()
+                    ),
+                    ListRow::File(group, index) => {
+                        Self::file_line(&self.group_changes(group)[index], width)
+                    }
                 };
-                items.push(ListItem::new(Line::styled(line, style)));
-                self.display_rows.push(row);
-            }
-        }
-        let count = items.len();
-        *self.display_list.selected_mut() = selected_row;
+                ListItem::new(line)
+            })
+            .collect();
         self.list_hit.draw(
             frame,
             List::new(items)
                 .highlight_symbol("▎ ")
+                .highlight_spacing(HighlightSpacing::Always)
                 .highlight_style(theme::SELECTION),
             area,
-            count,
-            &mut self.display_list,
+            self.rows.len(),
+            &mut self.list,
         );
         if self.narrow {
             self.list_hit.area.x = panel.x;
             self.list_hit.area.width = panel.width;
         }
+    }
+
+    fn file_line(change: &Change, width: usize) -> Line<'static> {
+        let stats = match change.stats {
+            Stats::Lines { added, removed } => vec![
+                Span::styled(format!("+{added}"), Style::new().fg(theme::GREEN)),
+                Span::raw(" "),
+                Span::styled(format!("-{removed}"), Style::new().fg(theme::RED)),
+            ],
+            Stats::Binary => vec![Span::styled("bin", Style::new().fg(theme::MUTED))],
+            Stats::Unknown => Vec::new(),
+        };
+        let stats_width = stats.iter().map(Span::width).sum::<usize>();
+        let Some(available) = width.checked_sub(2 + stats_width) else {
+            return Line::from(stats).right_aligned();
+        };
+        let badge = match change.group {
+            Group::Staged => theme::GREEN,
+            Group::Unstaged => theme::AMBER,
+            Group::Untracked => theme::CYAN,
+            Group::Commit => theme::BLUE,
+        };
+        let mut path = display_text(&change.path.to_string_lossy());
+        let budget = available.saturating_sub(usize::from(!stats.is_empty()));
+        if let Some(original) = &change.original {
+            let rename = format!("{path} ← {}", display_text(&original.to_string_lossy()));
+            if rename.width() <= budget {
+                path = rename;
+            }
+        }
+        let path = theme::elide_left(&path, budget);
+        let padding = available - path.width();
+        let mut spans = vec![
+            Span::styled(format!("{} ", change.badge), Style::new().fg(badge).bold()),
+            Span::raw(path),
+        ];
+        if !stats.is_empty() {
+            spans.push(Span::raw(" ".repeat(padding)));
+            spans.extend(stats);
+        }
+        Line::from(spans)
     }
 
     fn section_title(&self, group: Group, width: usize) -> String {
@@ -1378,6 +1363,61 @@ mod tests {
     }
 
     #[test]
+    fn aligns_file_stats_to_the_list_edge_and_elides_long_paths_from_the_left() {
+        let mut view = GitView::new(&SessionContext::default());
+        view.changes = vec![
+            Change {
+                group: Group::Staged,
+                badge: 'M',
+                path: "start/very-long-project-directory/src/ui/preview/markdown.rs".into(),
+                original: None,
+                stats: Stats::Lines {
+                    added: 12,
+                    removed: 4,
+                },
+            },
+            Change {
+                group: Group::Staged,
+                badge: 'A',
+                path: "assets/logo.png".into(),
+                original: None,
+                stats: Stats::Binary,
+            },
+        ];
+        view.rebuild_list(None);
+        for (width, panel_right) in [(110, 44), (42, 42)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 10)).unwrap();
+            terminal
+                .draw(|frame| {
+                    view.draw(frame, frame.area());
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let right = panel_right - 1; // The list's right padding starts here.
+            let row = |y| {
+                (0..right)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            };
+            let text = row(2);
+            assert!(
+                text.contains("M …") && text.contains("/preview/markdown.rs"),
+                "{text}"
+            );
+            assert!(!text.contains("start/"), "{text}");
+            assert!(text.ends_with("+12 -4"), "{text}");
+            assert_eq!(buffer[(right - 6, 2)].fg, theme::GREEN);
+            assert_eq!(buffer[(right - 2, 2)].fg, theme::RED);
+            assert_eq!(buffer[(right, 2)].symbol(), " ");
+            let binary = row(3);
+            assert!(
+                binary.contains("A assets/logo.png") && binary.ends_with("bin"),
+                "{binary}"
+            );
+        }
+    }
+
+    #[test]
     fn collapses_all_sections_and_keeps_counts_visible_in_a_narrow_list() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
@@ -1497,7 +1537,7 @@ mod tests {
                 view.draw(frame, frame.area());
             })
             .unwrap();
-        for text in ["Staged", "Unstaged", "Untracked", "+1/-0", "staged"] {
+        for text in ["Staged", "Unstaged", "Untracked", "+1 -0", "staged"] {
             assert!(screen(&terminal, text), "{text}");
         }
         view.handle_key(key(KeyCode::Char('j')));

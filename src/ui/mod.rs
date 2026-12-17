@@ -1929,7 +1929,7 @@ mod tests {
     }
 
     #[test]
-    fn narrow_git_taps_wrapped_change_rows_and_restores_the_list() {
+    fn narrow_git_taps_elided_change_rows_and_restores_the_list() {
         let root = tempfile::tempdir().unwrap();
         assert!(
             std::process::Command::new("git")
