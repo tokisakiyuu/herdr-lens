@@ -6,6 +6,7 @@ mod leader;
 mod mouse;
 mod preview;
 mod references;
+mod review;
 mod theme;
 
 use std::{io, path::PathBuf, sync::mpsc, thread, time::Duration};
@@ -36,6 +37,7 @@ use self::{
     help::Help,
     preview::{KittyOutput, Picture},
     references::{Action, References},
+    review::ReviewList,
 };
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -55,10 +57,16 @@ impl Drop for MouseCapture {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ChromeAction {
+    Key(KeyCode),
+    ReviewQueue,
+}
+
 #[derive(Default)]
 struct Chrome {
     areas: Vec<Rect>,
-    buttons: Vec<(Rect, KeyCode)>,
+    buttons: Vec<(Rect, ChromeAction)>,
 }
 
 impl Chrome {
@@ -66,31 +74,29 @@ impl Chrome {
         &mut self,
         area: Rect,
         line: &Line<'_>,
-        keys: impl IntoIterator<Item = Option<KeyCode>>,
+        actions: impl IntoIterator<Item = ChromeAction>,
     ) {
         self.areas.push(area);
         let mut x = area.x;
-        for (span, key) in line.spans.iter().zip(keys) {
+        for (span, action) in line.spans.iter().zip(actions) {
             let width = span.width().min(usize::from(area.right() - x)) as u16;
-            if let Some(key) = key {
-                self.buttons
-                    .push((Rect::new(x, area.y, width, area.height), key));
-            }
+            self.buttons
+                .push((Rect::new(x, area.y, width, area.height), action));
             x += width;
         }
     }
 
-    fn key_at(&self, at: Position) -> Option<KeyCode> {
+    fn action_at(&self, at: Position) -> Option<ChromeAction> {
         self.buttons
             .iter()
-            .find_map(|(area, key)| area.contains(at).then_some(*key))
+            .find_map(|(area, action)| area.contains(at).then_some(*action))
     }
 }
 
-const TAB_KEYS: [Option<KeyCode>; 3] = [
-    Some(KeyCode::Char('1')),
-    Some(KeyCode::Char('2')),
-    Some(KeyCode::Char('3')),
+const TAB_BUTTONS: [ChromeAction; 3] = [
+    ChromeAction::Key(KeyCode::Char('1')),
+    ChromeAction::Key(KeyCode::Char('2')),
+    ChromeAction::Key(KeyCode::Char('3')),
 ];
 
 pub struct App {
@@ -101,6 +107,7 @@ pub struct App {
     git: Option<GitView>,
     status: Option<String>,
     help: Option<Help>,
+    review: Option<ReviewList>,
     leader_open: bool,
     leader_rows: leader::MenuRows,
     chrome: Chrome,
@@ -118,6 +125,7 @@ impl App {
             git: None,
             status: None,
             help: None,
+            review: None,
             leader_open: false,
             leader_rows: leader::MenuRows::default(),
             chrome: Chrome::default(),
@@ -143,7 +151,7 @@ impl App {
         let mut pending = self.start_osc8_capture();
         let mut interacted = false;
         'render: loop {
-            if self.help.is_some() || self.leader_open {
+            if self.help.is_some() || self.leader_open || self.review.is_some() {
                 graphics.clear()?;
             }
             let mut image_area = None;
@@ -169,6 +177,7 @@ impl App {
                         continue;
                     }
                 } else if self.tab == Tab::Refs
+                    && self.review.is_none()
                     && self.status.is_some()
                     && !event::poll(Duration::from_secs(3))?
                 {
@@ -230,6 +239,22 @@ impl App {
             }
             return true;
         }
+        if let Some(review) = &mut self.review {
+            match action {
+                Click if !review.area.contains(at) => self.review = None,
+                Click => {
+                    if let Some(index) = review.item_at(at) {
+                        self.jump_to_review(index);
+                    }
+                }
+                Scroll(delta) if review.area.contains(at) => {
+                    review
+                        .move_selection(delta, self.files.as_ref().map_or(0, Files::queued_count));
+                }
+                _ => {}
+            }
+            return true;
+        }
         let files_editing = self.tab == Tab::Files
             && self
                 .files
@@ -240,9 +265,12 @@ impl App {
         {
             if action == Click
                 && !files_editing
-                && let Some(key) = self.chrome.key_at(at)
+                && let Some(button) = self.chrome.action_at(at)
             {
-                return self.handle_key_with(key_event(key), send);
+                match button {
+                    ChromeAction::Key(key) => return self.handle_key_with(key_event(key), send),
+                    ChromeAction::ReviewQueue => self.open_review(),
+                }
             }
             return true;
         }
@@ -343,6 +371,10 @@ impl App {
                     self.status = None;
                     return true;
                 }
+                Some(leader::Action::ReviewQueue) => {
+                    self.open_review();
+                    return true;
+                }
                 Some(leader::Action::ClearSelections) => {
                     self.status = None;
                     self.files.as_mut().unwrap().clear_selections();
@@ -350,7 +382,10 @@ impl App {
                 }
                 None => return true,
             }
-        } else if self.help.is_none() && key.code == KeyCode::Char(' ') && key.modifiers.is_empty()
+        } else if self.help.is_none()
+            && self.review.is_none()
+            && key.code == KeyCode::Char(' ')
+            && key.modifiers.is_empty()
         {
             if key.kind == KeyEventKind::Press {
                 self.leader_open = true;
@@ -394,6 +429,30 @@ impl App {
                     self.help = None;
                 }
                 _ => help.scroll(key.code),
+            }
+            return true;
+        }
+        if let Some(review) = &mut self.review {
+            let count = self.files.as_ref().map_or(0, Files::queued_count);
+            match key.code {
+                KeyCode::Esc if key.kind == KeyEventKind::Press => self.review = None,
+                KeyCode::Enter if key.kind == KeyEventKind::Press => {
+                    let index = review.selected;
+                    self.jump_to_review(index);
+                }
+                KeyCode::Char('x' | 'd') if key.kind == KeyEventKind::Press && count > 0 => {
+                    let files = self.files.as_mut().unwrap();
+                    files.remove_review_item(review.selected);
+                    let remaining = files.queued_count();
+                    review.move_selection(0, remaining);
+                    if remaining == 0 {
+                        self.review = None;
+                    }
+                    self.status = None;
+                }
+                KeyCode::Up | KeyCode::Char('k') => review.move_selection(-1, count),
+                KeyCode::Down | KeyCode::Char('j') => review.move_selection(1, count),
+                _ => {}
             }
             return true;
         }
@@ -454,6 +513,34 @@ impl App {
             Action::Notice(message) => self.status = Some(message),
             Action::OpenFile { path, location } => self.open_file(path, location),
         }
+    }
+
+    fn open_review(&mut self) {
+        if let Some(files) = &mut self.files {
+            files.finish_review_selection();
+        }
+        self.status = None;
+        self.review = Some(ReviewList::default());
+    }
+
+    fn jump_to_review(&mut self, index: usize) {
+        let Some(item) = self
+            .files
+            .as_ref()
+            .and_then(|files| files.review_items().nth(index))
+        else {
+            return;
+        };
+        let path = item.path.to_owned();
+        let location = item
+            .range
+            .map_or_else(FileLocation::default, |(start, end)| FileLocation {
+                row: Some(start),
+                end_row: (end > start).then_some(end),
+                col: None,
+            });
+        self.review = None;
+        self.open_file(path, location);
     }
 
     fn open_file(&mut self, path: PathBuf, location: FileLocation) {
@@ -554,6 +641,16 @@ impl App {
             help.draw(frame);
             return None;
         }
+        if let Some(review) = &mut self.review {
+            let context = &self.overlay.capture.context;
+            let base = context
+                .git_root
+                .as_deref()
+                .or_else(|| context.working_dir());
+            let items: Vec<_> = self.files.iter().flat_map(Files::review_items).collect();
+            review.draw(frame, &items, base, self.status.as_deref());
+            return None;
+        }
         if self.leader_open {
             let queued = self.files.as_ref().map_or(0, Files::queued_count);
             self.leader_rows = self.leader_context().draw(frame, queued);
@@ -585,7 +682,7 @@ impl App {
     }
 
     fn draw_hud(&mut self, frame: &mut Frame, area: Rect, y: u16) {
-        let mut keys = TAB_KEYS.to_vec();
+        let mut actions = TAB_BUTTONS.to_vec();
         let (space, help) = if area.width < 15 {
             ("Space", "?")
         } else {
@@ -599,21 +696,24 @@ impl App {
             .as_ref()
             .map(Files::queued_count)
             .filter(|&count| count > 0)
-            .map(|count| review_badge(count, area.width < theme::NARROW_WIDTH))
+            .map(review_badge)
             .filter(|badge| badge.width() + 12 <= available);
         let tab_width = available - review.as_ref().map_or(0, Span::width);
         let mut spans = self.tab_spans(tab_width as u16);
         if let Some(review) = review {
             spans.push(review);
-            keys.push(Some(KeyCode::Char('S')));
+            actions.push(ChromeAction::ReviewQueue);
         }
         spans.extend([space, help]);
-        keys.extend([Some(KeyCode::Char(' ')), Some(KeyCode::Char('?'))]);
+        actions.extend([
+            ChromeAction::Key(KeyCode::Char(' ')),
+            ChromeAction::Key(KeyCode::Char('?')),
+        ]);
         let line = Line::from(spans);
         let width = line.width().min(usize::from(area.width)) as u16;
         let hud = Rect::new(area.right() - width, y, width, 1);
         theme::paint(frame, hud, theme::BAR);
-        self.chrome.record(hud, &line, keys);
+        self.chrome.record(hud, &line, actions);
         frame.render_widget(line, hud);
         if let Some(status) = &self.status {
             let status = display_text(status);
@@ -684,16 +784,13 @@ impl App {
             }
         }
         let line = Line::from(spans);
-        self.chrome.record(header, &line, TAB_KEYS);
+        self.chrome.record(header, &line, TAB_BUTTONS);
         frame.render_widget(line, header);
 
         theme::paint(frame, footer, theme::BAR);
         let count = self.files.as_ref().map_or(0, Files::queued_count);
         let space = Span::styled(" Space ", Style::new().fg(theme::BLUE).bold());
-        let review = Span::styled(
-            format!(" Review {count} "),
-            Style::new().fg(theme::AMBER).bold(),
-        );
+        let review = review_badge(count);
         let right = if count > 0 && space.width() + review.width() <= usize::from(footer.width) {
             Line::from(vec![review, space])
         } else {
@@ -727,12 +824,15 @@ impl App {
             },
         );
         let right_area = Rect::new(footer.x + split, footer.y, right_width, footer.height);
-        let keys = [Some(KeyCode::Char('S')), Some(KeyCode::Char(' '))];
+        let actions = [
+            ChromeAction::ReviewQueue,
+            ChromeAction::Key(KeyCode::Char(' ')),
+        ];
         self.chrome.areas.push(footer);
         self.chrome.record(
             right_area,
             &right,
-            keys.into_iter().skip(2 - right.spans.len()),
+            actions.into_iter().skip(2 - right.spans.len()),
         );
         frame.render_widget(right, right_area);
         image_area
@@ -746,13 +846,9 @@ fn status_notice(notice: &str) -> Line<'static> {
     )
 }
 
-fn review_badge(count: usize, compact: bool) -> Span<'static> {
+fn review_badge(count: usize) -> Span<'static> {
     Span::styled(
-        if compact {
-            format!(" Review {count} ")
-        } else {
-            format!(" Review: {count} · S send ")
-        },
+        format!(" Review {count} "),
         Style::new().fg(theme::AMBER).bold(),
     )
 }
@@ -2063,8 +2159,8 @@ mod tests {
     }
 
     #[test]
-    fn mouse_switches_tabs_activates_leader_rows_scrolls_help_and_sends_reviews() {
-        use crossterm::event::{MouseButton, MouseEventKind};
+    fn mouse_switches_tabs_activates_leader_rows_scrolls_help_and_opens_reviews() {
+        use crossterm::event::MouseEventKind;
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("demo.rs"), "text").unwrap();
         let mut app = refs_app("", root.path());
@@ -2098,16 +2194,181 @@ mod tests {
         assert!(!app.leader_open);
         press(&mut app, KeyCode::Char('a'));
         let at = hit_text(&mut app, "Review 1");
-        let (action, at) = mouse_event(MouseEventKind::Down(MouseButton::Left), at);
-        assert!(!app.handle_mouse(action, at, |_, text| {
-            assert_eq!(text, "[demo.rs]");
-            Ok(())
-        }));
+        click(&mut app, at);
+        assert!(screen(&mut app).contains("Review queue (1)"));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.review.is_none());
 
         press(&mut app, KeyCode::Char('1'));
+        let at = hit_text(&mut app, "Review 1");
+        click(&mut app, at);
+        assert!(screen(&mut app).contains("Review queue (1)"));
+        click(&mut app, Position::ORIGIN);
+        assert!(app.review.is_none());
+
         let at = hit_text(&mut app, "?");
         click(&mut app, at);
         assert!(app.help.is_some());
+    }
+
+    #[test]
+    fn review_queue_jumps_to_ranges_and_file_top_from_any_tab() {
+        use crossterm::event::MouseEventKind;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("nested/code.rs");
+        fs::create_dir(path.parent().unwrap()).unwrap();
+        fs::write(&path, "source\n".repeat(50)).unwrap();
+        let mut app = refs_app("", root.path());
+        app.open_file(path.clone(), FileLocation::default());
+        press(&mut app, KeyCode::Char('a'));
+        save_comment(&mut app, "whole file");
+        app.open_file(
+            path,
+            FileLocation {
+                row: Some(37),
+                end_row: Some(40),
+                col: None,
+            },
+        );
+        save_comment(&mut app, "检查这个范围");
+        press(&mut app, KeyCode::Char('2'));
+        leader_key(&mut app, KeyCode::Char('p'));
+        let mut phone = Terminal::new(TestBackend::new(50, 12)).unwrap();
+        let rendered = phone_draw(&mut app, &mut phone);
+        let area = app.review.as_ref().unwrap().area;
+        assert!(area.left() >= 1 && area.right() <= 49);
+        assert_eq!(
+            phone.backend().buffer()[(area.x, area.y + 1)].bg,
+            theme::MODAL
+        );
+        assert!(rendered.contains("Review queue (2)") && rendered.contains("Enter jump"));
+        assert!(
+            rendered.find("[nested/code.rs]").unwrap()
+                < rendered.find("[nested/code.rs:37-40]").unwrap()
+        );
+        assert!(rendered.contains("whole file"));
+        assert!(
+            rendered.replace(' ', "").contains("检查这个范围"),
+            "{rendered}"
+        );
+        event_at(
+            &mut app,
+            MouseEventKind::ScrollDown,
+            Position::new(area.x + 1, area.y + 1),
+        );
+        assert_eq!(app.review.as_ref().unwrap().selected, 1);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.review.is_none());
+        assert_eq!(app.tab, Tab::Files);
+        assert!(screen(&mut app).contains("Ln 37/50 · 1 sel"));
+
+        leader_key(&mut app, KeyCode::Char('p'));
+        screen(&mut app);
+        let area = app.review.as_ref().unwrap().area;
+        click(&mut app, Position::new(area.x + 1, area.y + 2));
+        assert!(app.review.is_none());
+        assert_eq!(app.tab, Tab::Files);
+        let rendered = screen(&mut app);
+        assert!(rendered.contains("Ln 1/50 · 1 sel"), "{rendered}");
+        leader_key(&mut app, KeyCode::Char('e'));
+        assert!(screen(&mut app).contains("● code.rs"));
+    }
+
+    #[test]
+    fn review_queue_removes_exact_items_and_keeps_queue_on_send_error() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a.rs");
+        let b = root.path().join("b.rs");
+        fs::write(&a, "first\nsecond\nthird\nfourth").unwrap();
+        fs::write(&b, "other").unwrap();
+        let mut app = refs_app("", root.path());
+        app.open_file(a.clone(), FileLocation::default());
+        press(&mut app, KeyCode::Char('a'));
+        save_comment(&mut app, "remove whole comment");
+        app.open_file(
+            a.clone(),
+            FileLocation {
+                row: Some(1),
+                ..FileLocation::default()
+            },
+        );
+        save_comment(&mut app, "remove range comment");
+        app.open_file(
+            a,
+            FileLocation {
+                row: Some(3),
+                ..FileLocation::default()
+            },
+        );
+        app.open_file(
+            b,
+            FileLocation {
+                row: Some(1),
+                ..FileLocation::default()
+            },
+        );
+        save_comment(&mut app, "remove active comment");
+
+        leader_key(&mut app, KeyCode::Char('p'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('x')); // Inactive file's first range.
+        press(&mut app, KeyCode::Char('k'));
+        press(&mut app, KeyCode::Char('d')); // Whole-file item, including its citation.
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('x')); // Active preview's range.
+        let rendered = screen(&mut app);
+        assert!(rendered.contains("Review queue (1)") && rendered.contains("[a.rs:3]"));
+        assert!(rendered.contains("citation") && !rendered.contains("remove active comment"));
+        assert!(
+            app.handle_key_with(send_key('s', KeyModifiers::CONTROL), |_, text| {
+                assert_eq!(text, "[a.rs:3]");
+                Err("test failure".into())
+            })
+        );
+        assert!(app.review.is_some());
+        assert!(screen(&mut app).contains("Could not insert review: test failure"));
+        assert!(
+            !app.handle_key_with(send_key('s', KeyModifiers::CONTROL), |_, text| {
+                assert_eq!(text, "[a.rs:3]");
+                Ok(())
+            })
+        );
+        press(&mut app, KeyCode::Char('d'));
+        assert!(app.review.is_none());
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 0);
+    }
+
+    #[test]
+    fn review_queue_hides_and_restores_a_kitty_image() {
+        let root = tempfile::tempdir().unwrap();
+        let image = root.path().join("pic.png");
+        image::DynamicImage::new_rgba8(4, 2).save(&image).unwrap();
+        let mut app = refs_app("", root.path());
+        app.open_file(image, FileLocation::default());
+        press(&mut app, KeyCode::Char('a'));
+        let mut terminal = Terminal::new(TestBackend::new(50, 18)).unwrap();
+        let mut bytes = Vec::new();
+        let mut graphics = KittyOutput::new(&mut bytes);
+        for stage in 0..3 {
+            if stage == 1 {
+                leader_key(&mut app, KeyCode::Char('p'));
+            } else if stage == 2 {
+                press(&mut app, KeyCode::Esc);
+            }
+            let mut area = None;
+            terminal.draw(|frame| area = app.draw(frame)).unwrap();
+            assert_eq!(area.is_none(), stage == 1);
+            graphics
+                .show(
+                    area.zip(app.picture())
+                        .map(|(area, picture)| (picture, area)),
+                )
+                .unwrap();
+        }
+        drop(graphics);
+        let commands = String::from_utf8(bytes).unwrap();
+        let (before, after) = commands.split_once("\x1b_Ga=d,d=a,q=2\x1b\\").unwrap();
+        assert!(before.contains("\x1b_Ga=T") && after.contains("\x1b_Ga=T"));
     }
 
     #[test]
@@ -2364,12 +2625,14 @@ mod tests {
         screen(&mut app);
         event_at(&mut app, MouseEventKind::Up(MouseButton::Left), end);
         assert_eq!(app.files.as_ref().unwrap().queued_count(), 1);
-        let at = hit_text(&mut app, "Review 1");
-        let (action, at) = mouse_event(MouseEventKind::Down(MouseButton::Left), at);
-        assert!(!app.handle_mouse(action, at, |_, text| {
-            assert_eq!(text, "[demo.md:3-4]");
-            Ok(())
-        }));
+        leader_key(&mut app, KeyCode::Char('p'));
+        assert!(screen(&mut app).contains("[demo.md:3-4]"));
+        assert!(
+            !app.handle_key_with(send_key('S', KeyModifiers::SHIFT), |_, text| {
+                assert_eq!(text, "[demo.md:3-4]");
+                Ok(())
+            })
+        );
     }
 
     #[test]

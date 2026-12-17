@@ -21,6 +21,7 @@ use super::{
     comment, display_text,
     mouse::{self, ListHit},
     preview::{Picture, Preview, Selection},
+    review::Item,
     theme,
 };
 
@@ -473,39 +474,63 @@ impl Files {
         &review.selections
     }
 
-    pub fn queued_count(&self) -> usize {
-        self.reviews
-            .iter()
-            .map(|(path, review)| {
-                usize::from(review.has_file_item()) + self.line_items(path, review).len()
-            })
-            .sum()
+    pub fn review_items(&self) -> impl Iterator<Item = Item<'_>> {
+        self.reviews.iter().flat_map(|(path, review)| {
+            let whole = review.has_file_item().then(|| Item {
+                path,
+                range: None,
+                comment: review.comment.as_deref(),
+            });
+            whole
+                .into_iter()
+                .chain(self.line_items(path, review).iter().map(|selection| Item {
+                    path,
+                    range: Some(selection.range()),
+                    comment: selection.comment(),
+                }))
+        })
     }
 
-    pub fn review_text(&mut self, base: Option<&Path>) -> String {
+    pub fn queued_count(&self) -> usize {
+        self.review_items().count()
+    }
+
+    pub fn finish_review_selection(&mut self) {
         if let Some(preview) = &mut self.preview {
             preview.finish_selection();
         }
-        let mut blocks = Vec::new();
-        for (path, review) in &self.reviews {
-            if review.has_file_item() {
-                blocks.push(comment::format_review_item(
-                    path,
-                    base,
-                    None,
-                    review.comment.as_deref(),
-                ));
+    }
+
+    pub fn review_text(&mut self, base: Option<&Path>) -> String {
+        self.finish_review_selection();
+        self.review_items()
+            .map(|item| comment::format_review_item(item.path, base, item.range, item.comment))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn remove_review_item(&mut self, index: usize) {
+        let Some(item) = self.review_items().nth(index) else {
+            return;
+        };
+        let path = item.path.to_owned();
+        let range = item.range;
+        let review = self.reviews.get_mut(&path).unwrap();
+        if let Some(range) = range {
+            if self.preview_path.as_deref() == Some(path.as_path())
+                && let Some(preview) = &mut self.preview
+                && preview.is_text()
+            {
+                preview.remove_review_selection(range);
+            } else {
+                review
+                    .selections
+                    .retain(|selection| selection.range() != range);
             }
-            for selection in self.line_items(path, review) {
-                blocks.push(comment::format_review_item(
-                    path,
-                    base,
-                    Some(selection.range()),
-                    selection.comment(),
-                ));
-            }
+        } else {
+            review.cited = false;
+            review.comment = None;
         }
-        blocks.join("\n")
     }
 
     pub fn handle_review_key(&mut self, key: KeyEvent, base: Option<&Path>) -> bool {

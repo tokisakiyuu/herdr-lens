@@ -333,6 +333,12 @@ impl TextPreview {
         changed
     }
 
+    pub(super) fn remove_review_selection(&mut self, range: (usize, usize)) {
+        self.card_focus = None;
+        self.selections
+            .retain(|selection| selection.range() != range);
+    }
+
     pub(super) fn take_review(&mut self) -> Vec<Selection> {
         std::mem::take(&mut self.selections)
     }

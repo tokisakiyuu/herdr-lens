@@ -24,6 +24,7 @@ pub(super) enum Action {
     ClearSelections,
     ToggleFileTree,
     FindFiles,
+    ReviewQueue,
 }
 
 struct Binding {
@@ -55,6 +56,11 @@ const GLOBAL: &[Binding] = &[
     },
     Binding::key('g', "Git", KeyCode::Char('2')),
     Binding::key('r', "Refs", KeyCode::Char('1')),
+    Binding {
+        key: 'p',
+        label: "Review queue",
+        action: Action::ReviewQueue,
+    },
     Binding::key('s', "Send review & close", KeyCode::Char('S')),
     Binding::key('R', "Refresh", KeyCode::Char('r')),
     Binding {
@@ -169,6 +175,8 @@ impl Context {
             let sending = binding.key == 's' && queued > 0;
             let label = if sending {
                 format!("Send review ({queued}) & close").into()
+            } else if binding.key == 'p' && queued > 0 {
+                format!("Review queue ({queued})").into()
             } else {
                 std::borrow::Cow::Borrowed(binding.label)
             };

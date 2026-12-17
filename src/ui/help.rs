@@ -22,9 +22,20 @@ const GROUPS: &[(&str, &[&str])] = &[
             "q               Quit Rimuru",
             "Esc             Cancel, go back, or quit",
             "r               Refresh active view",
+            "Space p         Open the global Review queue",
             "S/Ctrl+s/Space s  Insert all reviews and close",
             "Preview         hjkl / arrows to scroll",
             "                Ctrl+d/u half page · g/G ends",
+        ],
+    ),
+    (
+        "Review queue",
+        &[
+            "j/k / ↑↓        Select an item",
+            "Enter           Jump to the item in Files",
+            "x / d           Remove the item",
+            "S / Ctrl+s      Insert all reviews and close Rimuru",
+            "Esc             Close the queue",
         ],
     ),
     (

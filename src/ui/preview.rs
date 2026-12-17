@@ -161,6 +161,12 @@ impl Preview {
         }
     }
 
+    pub fn remove_review_selection(&mut self, range: (usize, usize)) {
+        if let Content::Text(text) = &mut self.content {
+            text.remove_review_selection(range);
+        }
+    }
+
     pub fn clear_selections(&mut self) -> bool {
         match &mut self.content {
             Content::Text(text) => text.clear_selections(),
