@@ -148,6 +148,20 @@ impl References {
             .map(|reference| Position::new(reference.columns.start, reference.y))
     }
 
+    pub fn menu_context(&self) -> super::menu::Context {
+        let current = self.current();
+        super::menu::Context::Refs {
+            drawer: self.show_list,
+            selected: current.is_some(),
+            can_open: current.is_some_and(|reference| match &reference.target {
+                Target::File { .. } => true,
+                Target::Url(url) => {
+                    self.browser_access == BrowserAccess::Allowed && is_http_url(url)
+                }
+            }),
+        }
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> Action {
         match key.code {
             KeyCode::Char('v') => {

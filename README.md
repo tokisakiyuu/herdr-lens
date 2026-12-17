@@ -2,37 +2,22 @@
 
 Rimuru Harness opens a Herdr overlay for the focused pane. The Git and Files
 headers show the tabs and current branch when it fits. The Refs HUD shows
-the tabs, queued Review count when present, and `Space ?`. Press `1`, `2`,
-or `3` to switch between Refs, Git, and Files.
-Press `?` to toggle keyboard help. `q` quits Rimuru from any view.
-`Esc` closes help, cancels the current mode, goes back, or quits at the top
-level. In Files search and comment editors, `q` is ordinary text.
+the tabs, queued Review count when present, and `?`. Press `1`, `2`,
+or `3` to switch between Refs, Git, and Files. Press `r` to refresh the
+current view, `p` to browse the Review queue, or `q` to quit Rimuru.
+In Files search and comment editors, these keys enter text.
 
-Press `Space` to open the context menu in the lower-right corner. Press
-`Space` again, `Esc`, or an unassigned key to dismiss it. In search and
-comment editors, Space inserts a space.
+Press or tap `?` to open the lower-right context menu. It shows actions
+available in the current view and state. Click an action to run it, scroll
+with the wheel or arrow keys when the menu is taller than the screen, and
+press `?` or `Esc` or click outside to close it.
 
-| Leader sequence | Action |
-| --- | --- |
-| `Space e` | Open the file tree, or toggle between the tree and the selected file’s expanded preview |
-| `Space f` | Open the file tree and start searching |
-| `Space g` / `Space r` | Git / Refs |
-| `Space p` | Browse the global Review queue |
-| `Space s` | Insert the queued review and close Rimuru |
-| `Space R` / `Space q` / `Space ?` | Refresh / quit Rimuru / show all shortcuts |
-
-The menu also lists actions for the active view, such as `Space l` for the
-Refs drawer, `Space o` to open a reference or changed file, `Space /` to
-search the file tree, and `Space c` to comment in Files.
-
-Mouse and touch via terminal mouse events work in the overlay. Click tabs
-or the `Space` / `?` controls, choose a Leader row, or click the Review count
-to browse queued feedback. Click outside a menu to dismiss it, and wheel
-over help, the Review queue, reference and file lists, diffs, or previews to
-scroll. Below 76 columns, Refs puts its drawer at the bottom and wraps long targets.
-Files and Git show one panel at a time. Tap a file or press `Enter` to open
-its preview, then press `Esc` to return to the list. `Space e` also returns
-to the Files tree, and `z` toggles the Git diff.
+Tabs, menu actions, and the Review badge also respond to terminal mouse and
+touch events. Below 76 columns, Refs puts its drawer at the bottom and wraps
+long targets. Files and Git show one panel at a time. Tap a file or press
+`Enter` to open its preview, then press `Esc` to return to the list. In
+Files, `e` toggles the file tree and `f` opens it in search mode. In Git,
+`z` toggles the diff.
 
 In source previews and Git diffs, swipe sideways on one row or use a
 horizontal wheel gesture to pan across long lines. Drag across rows in
@@ -40,7 +25,7 @@ Files to select them. Rendered Markdown wraps to the viewport width.
 
 In Refs, tap a reference to select it, then tap it again to open it. The
 tooltip shows the target on one line when it fits and wraps longer targets
-to the available width. Use `y` or `Space y` to copy the selected target.
+to the available width. Use `y` to copy the selected target.
 In Files, tap a directory to toggle it, tap a file to
 preview it, and tap the selected file to expand it. Click a preview row to
 move the cursor, drag across rows and release to queue a selection, or
@@ -105,8 +90,8 @@ expanded.
 | `Enter` | Toggle the selected folder |
 | `l` / `→` | Expand a folder or move to its first visible child |
 | `h` / `←` | Collapse an expanded folder or move to its parent |
-| `/` | Filter paths and expand matching branches. `Enter` confirms, and `Esc` cancels or clears the filter |
-| `Enter` / `z` | Toggle the selected file’s expanded preview |
+| `/` / `f` | Filter paths and expand matching branches. `Enter` confirms, and `Esc` cancels or clears the filter |
+| `Enter` / `z` / `e` | Toggle the selected file’s expanded preview |
 | `a` / `c` | Toggle the whole-file reference or open a whole-file comment above its preview |
 | `.` / `r` / `y` | Toggle hidden and ignored files, refresh the tree, or copy the selected absolute path |
 
@@ -119,8 +104,7 @@ pages, `g`/`G` to jump to the ends, and `h`/`l` to scroll horizontally.
 
 Markdown files (`.md`, `.markdown`, and `.mdx`) open in a rendered view with
 wrapped prose, tables, and syntax-highlighted fenced code. MDX files use
-Markdown rendering, with JSX shown as text. Press `m` or
-`Space m` in the expanded preview to switch between rendered Markdown and
+Markdown rendering, with JSX shown as text. Press `m` in the expanded preview to switch between rendered Markdown and
 source. Both views share selections and inline comments. Line numbers in
 the status bar and queued reviews refer to the Markdown source.
 
@@ -131,11 +115,11 @@ the target range and moves the cursor to its first line.
 | --- | --- |
 | `v` / `V` | Start or lock a visual line range. Press `vv` to select one line |
 | `x` / `d` | Remove the selection under the cursor |
-| `Space X` | Clear all line selections in the current file |
+| `X` | Clear all line selections in the current file |
 | `[` / `]` | Jump to the previous or next selection |
 | `a` | Toggle the whole-file reference if nothing is selected. Line selections are already queued |
 | `c` | Comment below the current or only selection. An active visual range locks first. With no selection, comment above the preview |
-| `z` / `Space e` | Return to the tree and keep the queued review |
+| `z` / `e` | Return to the tree and keep the queued review |
 | `Esc` | Cancel the comment editor or visual range first, then clear selections, then return to the tree |
 
 Line selections and comments are queued locally in the current Rimuru
@@ -143,15 +127,15 @@ session. Press `Enter` in a comment editor to save the card. Press `c` again
 to edit it. Removing a selection also removes its queued comment. The file
 tree marks queued files with `●`, and the bottom status line shows the item count.
 
-Open the Review queue from any tab with `Space p` or by clicking the
+Open the Review queue from any tab with `p` or by clicking the
 `Review N` badge. Use `j` / `k`, arrow keys, or the wheel to select an item.
 Press `Enter` or click an item to open its file and jump to the range or
 file top. Use `x` / `d` to remove the highlighted item, or `Esc` to close
 the queue.
 
-Press `S` or `Ctrl+s` from any tab or inside the queue, or use `Space s` from
-a main view, to insert all items into the original Agent input and close Rimuru. The batch is sorted by
-path, with each whole-file item before its line ranges. For example:
+Press `S` or `Ctrl+s` from any tab or inside the queue to insert all items
+into the original Agent input and close Rimuru. The batch is sorted by path,
+with each whole-file item before its line ranges. For example:
 
 ```text
 [README.md]

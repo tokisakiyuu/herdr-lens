@@ -18,7 +18,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::{context::SessionContext, copy_target, refs::FileLocation};
 
 use super::{
-    comment, display_text,
+    comment, display_text, menu,
     mouse::{self, ListHit},
     preview::{Picture, Preview, Selection},
     review::Item,
@@ -705,6 +705,28 @@ impl Files {
             return true;
         }
 
+        if key.kind == KeyEventKind::Press
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+        {
+            match key.code {
+                KeyCode::Char('e') => {
+                    self.toggle_file_tree();
+                    return true;
+                }
+                KeyCode::Char('f') => {
+                    self.find_files();
+                    return true;
+                }
+                KeyCode::Char('X') => {
+                    self.clear_selections();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
         if key.code == KeyCode::Char('y') && key.kind == KeyEventKind::Press {
             if let Some(path) = &self.preview_path {
                 self.notice = Some(
@@ -771,16 +793,34 @@ impl Files {
         self.notice.as_deref()
     }
 
+    pub fn menu_context(&self) -> menu::Context {
+        let file = self.preview_path.as_deref().is_some_and(Path::is_file);
+        if self.fullscreen {
+            let progress = self.preview.as_ref().and_then(Preview::text_progress);
+            menu::Context::FilesPreview {
+                text: progress.is_some(),
+                markdown: self.preview.as_ref().is_some_and(Preview::is_markdown),
+                file,
+                selections: progress.map_or(0, |(_, _, selections, _, _)| selections),
+                visual: progress.is_some_and(|(_, _, _, visual, _)| visual),
+            }
+        } else {
+            menu::Context::FilesTree {
+                selected: self.selected_node().is_some(),
+                directory: self.selected_node().is_some_and(|node| node.directory),
+                file,
+                preview: self.preview.is_some(),
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub fn expanded_preview_is_text(&self) -> Option<bool> {
         self.fullscreen
             .then(|| self.preview.as_ref().is_some_and(Preview::is_text))
     }
 
-    pub fn preview_is_markdown(&self) -> bool {
-        self.fullscreen && self.preview.as_ref().is_some_and(Preview::is_markdown)
-    }
-
-    pub fn clear_selections(&mut self) {
+    fn clear_selections(&mut self) {
         if self.preview.as_mut().is_some_and(Preview::clear_selections) {
             self.notice = Some("File selections cleared.".into());
         }

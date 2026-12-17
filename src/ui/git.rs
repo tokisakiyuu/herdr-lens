@@ -213,6 +213,20 @@ impl GitView {
         false
     }
 
+    pub fn menu_context(&self) -> super::menu::Context {
+        if self.fullscreen {
+            super::menu::Context::GitDetail {
+                patch: matches!(&self.detail, Some(Detail::Patch(_))),
+                hunks: matches!(&self.detail, Some(Detail::Patch(diff)) if !diff.hunks.is_empty()),
+            }
+        } else {
+            super::menu::Context::GitList {
+                selected: self.selected().is_some(),
+                detail: self.detail.is_some(),
+            }
+        }
+    }
+
     pub fn enter_opens_file(&self) -> bool {
         self.fullscreen && matches!(self.detail, Some(Detail::Patch(_)))
     }
