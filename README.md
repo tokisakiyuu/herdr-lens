@@ -84,10 +84,6 @@ herdr plugin link "$PWD"
 herdr plugin action invoke herdr-lens.open
 ```
 
-### Publishing a release
-
-Update the version in `Cargo.toml` and `herdr-plugin.toml`, refresh the project version in `Cargo.lock` with `cargo check`, then commit those changes. Tag the commit with the matching version (for example, `git tag v0.1.0`) and push the tag (`git push origin v0.1.0`). The Release workflow checks the version, runs CI, and uploads all four archives plus `SHA256SUMS.txt`. A manual run uses the version in `Cargo.toml` at the selected ref.
-
 ## Usage & Keybindings
 
 | Key | Action |
