@@ -48,12 +48,9 @@ herdr plugin install tokisakiyuu/herdr-lens
 
 Prebuilt binaries are available for Apple Silicon, Intel Macs, and x86-64 or ARM64 Linux once that version is released. The installer uses `curl` or `wget` and `sha256sum` or `shasum`. If the archive is unavailable or fails verification, installation falls back to a local Cargo build. Set `HERDR_LENS_BUILD_FROM_SOURCE=1` when running the install command to build from source directly. Source builds need Rust and Cargo on the host's `PATH`, and the Git view uses the host's `git` executable.
 
-Add this binding to `~/.config/herdr/config.toml`. Set `pane_outer_borders = false` under your existing `[ui]` section, if present, to remove the outer pane frame for a seamless Refs overlay. [Herdr configuration docs](https://herdr.dev/tui/docs/configuration/#ui-and-sidebar)
+Add this binding to `~/.config/herdr/config.toml`. [Herdr configuration docs](https://herdr.dev/tui/docs/configuration/)
 
 ```toml
-[ui]
-pane_outer_borders = false
-
 [[keys.command]]
 key = "prefix+shift+u"
 type = "plugin_action"
