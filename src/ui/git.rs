@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, io, path::PathBuf};
+use std::{borrow::Cow, collections::BTreeSet, io, path::PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
@@ -22,6 +22,7 @@ use super::{
     display_text,
     mouse::{self, ListHit},
     preview::{Picture, Preview},
+    search::{self, Search},
     theme,
 };
 
@@ -330,6 +331,7 @@ impl GitView {
             super::menu::Context::GitDetail {
                 patch: matches!(&self.detail, Some(Detail::Patch(_))),
                 hunks: matches!(&self.detail, Some(Detail::Patch(diff)) if !diff.hunks.is_empty()),
+                matches: self.scroll.search.has_matches(),
             }
         } else {
             super::menu::Context::GitList {
@@ -342,6 +344,10 @@ impl GitView {
                         .is_some_and(|row| row.group() == Group::Commit),
             }
         }
+    }
+
+    pub fn editing_search(&self) -> bool {
+        self.fullscreen && self.scroll.search.editing
     }
 
     pub fn enter_opens_file(&self) -> bool {
@@ -396,6 +402,13 @@ impl GitView {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
+        if self.fullscreen
+            && let Some(Detail::Patch(diff)) = &self.detail
+            && self.scroll.handle_search(key, diff)
+        {
+            self.notice = None;
+            return true;
+        }
         if key.code == KeyCode::Esc {
             return true;
         }
@@ -465,6 +478,11 @@ impl GitView {
     }
 
     pub fn status_line(&self, width: usize) -> String {
+        if self.fullscreen
+            && let Some(status) = self.scroll.search.status(width)
+        {
+            return status;
+        }
         if self
             .selected_row()
             .is_none_or(|row| row.group() != Group::Commit)
@@ -481,7 +499,11 @@ impl GitView {
     }
 
     pub fn status(&self) -> Option<&str> {
-        self.notice.as_deref().or(self.scan_error.as_deref())
+        if self.editing_search() {
+            None
+        } else {
+            self.notice.as_deref().or(self.scan_error.as_deref())
+        }
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) -> Option<Rect> {
@@ -711,6 +733,7 @@ struct DiffScroll {
     numbers: LineNumbers,
     drag: Option<mouse::Drag>,
     open_on_release: bool,
+    search: Search,
 }
 
 impl DiffScroll {
@@ -776,6 +799,32 @@ impl DiffScroll {
             }
             _ => {}
         }
+    }
+
+    fn handle_search(&mut self, key: KeyEvent, diff: &Diff) -> bool {
+        match self.search.handle_key(key, self.cursor) {
+            search::Action::Unhandled => return false,
+            search::Action::Rebuild => self.search.rebuild(diff.lines.iter().map(diff_text)),
+            search::Action::Jump => {}
+            search::Action::Consumed => return true,
+        }
+        if let Some(row) = self.search.active_row() {
+            self.cursor = row;
+            self.cancel_click();
+            self.follow_cursor(diff.lines.len());
+            let line = &diff.lines[row];
+            let gutter = if line.kind == LineKind::Metadata {
+                0
+            } else {
+                self.numbers
+                    .width(self.area.width < theme::NARROW_WIDTH)
+                    .min(self.area.width.saturating_sub(1))
+            };
+            self.left =
+                self.search
+                    .horizontal(&diff_text(line), self.left, self.area.width - gutter);
+        }
+        true
     }
 
     fn handle_key(&mut self, key: KeyEvent, count: usize) {
@@ -914,12 +963,22 @@ impl DiffScroll {
                     },
                 );
             }
-            let text = display_text(&line.text.trim_end_matches('\r').replace('\t', "    "));
+            let mut text = Line::styled(diff_text(line), Style::new().fg(color));
+            self.search.highlight(self.top + offset, &mut text);
             frame.render_widget(
-                Paragraph::new(Line::styled(text, Style::new().fg(color))).scroll((0, self.left)),
+                Paragraph::new(text).scroll((0, self.left)),
                 Rect::new(row.x + gutter, row.y, row.width - gutter, 1),
             );
         }
+    }
+}
+
+fn diff_text(line: &DiffLine) -> Cow<'_, str> {
+    let text = line.text.trim_end_matches('\r');
+    if text.contains(char::is_control) {
+        Cow::Owned(display_text(&text.replace('\t', "    ")))
+    } else {
+        Cow::Borrowed(text)
     }
 }
 

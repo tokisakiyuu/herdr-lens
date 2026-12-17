@@ -6,6 +6,7 @@ mod mouse;
 mod preview;
 mod references;
 mod review;
+mod search;
 mod theme;
 
 use std::{io, path::PathBuf, sync::mpsc, thread, time::Duration};
@@ -251,6 +252,9 @@ impl App {
             }
             return true;
         }
+        if self.preview_search_editing() {
+            return true;
+        }
         let files_editing = self.tab == Tab::Files
             && self
                 .files
@@ -329,13 +333,34 @@ impl App {
         self.handle_key_with(key, comment::send_to_pane)
     }
 
+    fn preview_search_editing(&self) -> bool {
+        match self.tab {
+            Tab::Files => self
+                .files
+                .as_ref()
+                .is_some_and(Files::editing_preview_search),
+            Tab::Git => self.git.as_ref().is_some_and(GitView::editing_search),
+            Tab::Refs => false,
+        }
+    }
+
     fn handle_key_with(
         &mut self,
         key: KeyEvent,
         send: impl FnOnce(&str, &str) -> crate::Result<()>,
     ) -> bool {
-        if matches!(self.tab, Tab::Files) && self.files.as_ref().is_some_and(Files::editing_search)
-        {
+        if self.preview_search_editing() {
+            self.status = None;
+            match self.tab {
+                Tab::Files => self.files.as_mut().unwrap().handle_key(key),
+                Tab::Git => {
+                    self.git.as_mut().unwrap().handle_key(key);
+                }
+                Tab::Refs => {}
+            }
+            return true;
+        }
+        if self.tab == Tab::Files && self.files.as_ref().is_some_and(Files::editing_search) {
             self.files.as_mut().unwrap().handle_key(key);
             return true;
         }
@@ -1275,6 +1300,185 @@ mod tests {
         let footer = feedback.lines().last().unwrap();
         assert!(footer.starts_with(" Refreshed source pane."));
         assert!(footer.ends_with(" Review 1  ? "));
+    }
+
+    #[test]
+    fn expanded_source_search_captures_text_jumps_and_clears_before_review_selections() {
+        let root = tempfile::tempdir().unwrap();
+        let source = format!(
+            "// foo Foo\n// foo\n{}\t{} Foo\n",
+            "\n".repeat(50),
+            "x".repeat(110)
+        );
+        let path = root.path().join("code.rs");
+        fs::write(&path, source).unwrap();
+        let mut app = refs_app("", root.path());
+        app.open_file(
+            path,
+            FileLocation {
+                row: Some(1),
+                ..FileLocation::default()
+            },
+        );
+        let mut terminal = phone();
+        phone_draw(&mut app, &mut terminal);
+        for ch in "/q ?123".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        let rendered = phone_draw(&mut app, &mut terminal);
+        assert!(rendered.contains("/q ?123 · 0/0"), "{rendered}");
+        assert_eq!(app.tab, Tab::Files);
+        assert!(app.menu.is_none() && app.files.as_ref().unwrap().editing_preview_search());
+        press(&mut app, KeyCode::Backspace);
+        assert!(phone_draw(&mut app, &mut terminal).contains("/q ?12 · 0/0"));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 1);
+        assert!(!phone_draw(&mut app, &mut terminal).contains("/q"));
+
+        for ch in "/foo".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        assert!(phone_draw(&mut app, &mut terminal).contains("/foo · 1/4"));
+        let buffer = terminal.backend().buffer();
+        assert!(
+            buffer.content().iter().any(|cell| cell.symbol() == "f"
+                && cell.bg == theme::AMBER
+                && cell.fg == theme::BASE)
+        );
+        assert!(
+            buffer
+                .content()
+                .iter()
+                .any(|cell| cell.symbol() == "F" && cell.bg == Color::Rgb(78, 66, 38))
+        );
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.files.as_ref().unwrap().editing_preview_search());
+        press(&mut app, KeyCode::Char('n'));
+        assert!(phone_draw(&mut app, &mut terminal).contains("/foo · 2/4"));
+        for ch in ['N', 'N'] {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        let last = phone_draw(&mut app, &mut terminal);
+        assert!(
+            last.contains("/foo · 4/4") && last.contains("Foo"),
+            "{last}"
+        );
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .any(|cell| cell.symbol() == "F" && cell.bg == theme::AMBER)
+        );
+        press(&mut app, KeyCode::Char('n'));
+        assert!(phone_draw(&mut app, &mut terminal).contains("/foo · 1/4"));
+
+        press(&mut app, KeyCode::Char('?'));
+        assert!(screen(&mut app).contains("Next / prev match"));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 1);
+        assert!(!phone_draw(&mut app, &mut terminal).contains("/foo"));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.files.as_ref().unwrap().queued_count(), 0);
+        assert_eq!(
+            app.files.as_ref().unwrap().expanded_preview_is_text(),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn markdown_search_rebuilds_matches_when_switching_between_rendered_text_and_source() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("README.md");
+        fs::write(&path, "# Alpha **beta**\n\nAlpha *beta*\n").unwrap();
+        let mut app = refs_app("", root.path());
+        app.open_file(path, FileLocation::default());
+        screen(&mut app);
+        for ch in "/alpha beta".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        press(&mut app, KeyCode::Enter);
+        let mut terminal = phone();
+        let first = phone_draw(&mut app, &mut terminal);
+        assert!(first.contains("/alpha beta · 1/2"), "{first}");
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .any(|cell| cell.symbol() == "A" && cell.bg == theme::AMBER)
+        );
+        press(&mut app, KeyCode::Char('n'));
+        assert!(screen(&mut app).contains("/alpha beta · 2/2"));
+        press(&mut app, KeyCode::Char('N'));
+        assert!(screen(&mut app).contains("/alpha beta · 1/2"));
+        press(&mut app, KeyCode::Char('m'));
+        assert!(screen(&mut app).contains("/alpha beta · 0/0"));
+        press(&mut app, KeyCode::Char('m'));
+        assert!(screen(&mut app).contains("/alpha beta · 1/2"));
+    }
+
+    #[test]
+    fn expanded_git_diff_search_owns_input_and_keeps_diff_open_after_escape() {
+        let root = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new("git")
+            .current_dir(root.path())
+            .args(["init", "-q"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        fs::write(
+            root.path().join("code.rs"),
+            "first Foo\nsecond foo\nthird FOO\n",
+        )
+        .unwrap();
+        let mut app = refs_app("", root.path());
+        app.overlay.capture.context.git_root = Some(root.path().to_owned());
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Enter);
+        screen(&mut app);
+        for ch in "/q ?123".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        assert!(screen(&mut app).contains("/q ?123 · 0/0"));
+        assert_eq!(app.tab, Tab::Git);
+        assert!(app.menu.is_none());
+        press(&mut app, KeyCode::Esc);
+        for ch in "/foo".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        assert!(screen(&mut app).contains("/foo · 1/3"));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.tab, Tab::Git);
+        assert!(!app.git.as_ref().unwrap().editing_search());
+        press(&mut app, KeyCode::Char('N'));
+        let mut terminal = phone();
+        let last = phone_draw(&mut app, &mut terminal);
+        assert!(last.contains("/foo · 3/3"), "{last}");
+        let buffer = terminal.backend().buffer();
+        assert!(
+            buffer
+                .content()
+                .iter()
+                .any(|cell| cell.symbol() == "F" && cell.bg == theme::AMBER)
+        );
+        assert!(
+            buffer
+                .content()
+                .iter()
+                .any(|cell| cell.symbol() == "f" && cell.bg == Color::Rgb(78, 66, 38))
+        );
+        press(&mut app, KeyCode::Char('n'));
+        assert!(phone_draw(&mut app, &mut terminal).contains("/foo · 1/3"));
+        press(&mut app, KeyCode::Esc);
+        let cleared = phone_draw(&mut app, &mut terminal);
+        assert!(
+            !cleared.contains("/foo") && !cleared.contains("Changes"),
+            "{cleared}"
+        );
     }
 
     #[test]

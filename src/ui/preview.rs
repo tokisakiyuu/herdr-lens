@@ -119,6 +119,13 @@ impl Preview {
         matches!(&self.content, Content::Text(text) if text.is_markdown())
     }
 
+    pub fn search(&self) -> Option<&super::search::Search> {
+        match &self.content {
+            Content::Text(text) => Some(&text.search),
+            Content::Image(_) => None,
+        }
+    }
+
     pub fn editing_comment(&self) -> bool {
         matches!(&self.content, Content::Text(text) if text.editing_comment())
     }

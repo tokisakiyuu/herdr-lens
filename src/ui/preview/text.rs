@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     ops::{Range, RangeInclusive},
     path::Path,
     sync::LazyLock,
@@ -25,7 +26,9 @@ use crate::refs::FileLocation;
 use super::{
     super::{
         comment::{Comment, Outcome},
-        mouse, theme,
+        mouse,
+        search::{self, Search},
+        theme,
     },
     markdown::{self, Markdown},
     rows::{Card, CardContent, DisplayRow, Projection, wrap_comment},
@@ -139,6 +142,7 @@ pub(super) struct TextPreview {
     card_x: u16,
     drag: Option<(mouse::Drag, RangeInclusive<usize>)>,
     manual_scroll: bool,
+    pub(super) search: Search,
 }
 
 impl TextPreview {
@@ -200,6 +204,7 @@ impl TextPreview {
             card_x: 0,
             drag: None,
             manual_scroll: false,
+            search: Search::default(),
         }
     }
 
@@ -322,6 +327,9 @@ impl TextPreview {
     }
 
     pub(super) fn escape(&mut self) {
+        if self.search.clear() {
+            return;
+        }
         self.card_focus = None;
         self.drag = None;
         if self.visual.take().is_none() {
@@ -536,7 +544,56 @@ impl TextPreview {
             .min(projection.len.saturating_sub(self.page));
     }
 
+    fn rebuild_search(&mut self) {
+        if let Some(markdown) = self.markdown.as_ref().filter(|markdown| markdown.rendered) {
+            self.search.rebuild(markdown.lines.iter().map(|row| {
+                row.line
+                    .spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            }));
+        } else {
+            self.search.rebuild((0..self.starts.len()).map(|index| {
+                expanded_text(
+                    raw_line(&self.text, &self.starts, index).trim_end_matches(['\n', '\r']),
+                )
+            }));
+        }
+        self.jump_to_match();
+    }
+
+    fn jump_to_match(&mut self) {
+        let Some(row) = self.search.active_row() else {
+            return;
+        };
+        self.manual_scroll = false;
+        self.card_focus = None;
+        self.drag = None;
+        self.move_display(row);
+        if self.rendered().is_none() {
+            self.horizontal = self.search.horizontal(
+                &expanded_text(self.raw_line(row).trim_end_matches(['\n', '\r'])),
+                self.horizontal,
+                self.card_width,
+            );
+        }
+        self.keep_cursor_visible(&self.projection());
+    }
+
     pub(super) fn handle_key(&mut self, key: KeyEvent) {
+        match self.search.handle_key(key, self.display_cursor()) {
+            search::Action::Rebuild => {
+                self.rebuild_search();
+                return;
+            }
+            search::Action::Jump => {
+                self.jump_to_match();
+                return;
+            }
+            search::Action::Consumed => return,
+            search::Action::Unhandled => {}
+        }
         self.manual_scroll = false;
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let last = self.display_len() - 1;
@@ -606,6 +663,8 @@ impl TextPreview {
                     self.vertical = projection
                         .content_position(self.display_cursor())
                         .saturating_sub(self.page / 3);
+                    self.search.reanchor(self.display_cursor());
+                    self.rebuild_search();
                 }
             }
             (KeyCode::Char('['), false) => self.jump_selection(false),
@@ -748,6 +807,8 @@ impl TextPreview {
             && markdown.layout(usize::from(code.width), self.starts.len(), self.cursor)
         {
             self.card_focus = None;
+            self.search.reanchor(self.display_cursor());
+            self.rebuild_search();
         }
         let target_start = self
             .location
@@ -814,6 +875,7 @@ impl TextPreview {
                             }
                         }
                         frame.buffer_mut().set_style(row, line.style);
+                        self.search.highlight(index, &mut line);
                         frame.render_widget(line, Rect::new(code.x, y, code.width, 1));
                     } else {
                         let column = self
@@ -899,11 +961,9 @@ impl TextPreview {
                 .unwrap_or((text.len(), ""));
             start..start + token.len()
         });
-        frame.render_widget(
-            Paragraph::new(render_line(text, styles, target, row_style))
-                .scroll((0, self.horizontal)),
-            code,
-        );
+        let mut line = render_line(text, styles, target, row_style);
+        self.search.highlight(index, &mut line);
+        frame.render_widget(Paragraph::new(line).scroll((0, self.horizontal)), code);
     }
 }
 
@@ -1061,10 +1121,14 @@ fn append_range<'a>(
 }
 
 fn span(text: &str, style: Style) -> Span<'_> {
+    Span::styled(expanded_text(text), style)
+}
+
+fn expanded_text(text: &str) -> Cow<'_, str> {
     if text.contains(['\t', '\r']) {
-        Span::styled(text.replace('\t', "    ").replace('\r', " "), style)
+        Cow::Owned(text.replace('\t', "    ").replace('\r', " "))
     } else {
-        Span::styled(text, style)
+        Cow::Borrowed(text)
     }
 }
 

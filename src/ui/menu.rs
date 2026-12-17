@@ -25,6 +25,7 @@ pub(super) enum Context {
     GitDetail {
         patch: bool,
         hunks: bool,
+        matches: bool,
     },
     FilesTree {
         selected: bool,
@@ -38,6 +39,8 @@ pub(super) enum Context {
         file: bool,
         selections: usize,
         visual: bool,
+        searching: bool,
+        matches: bool,
     },
     Review,
 }
@@ -122,8 +125,16 @@ impl Context {
                     add(&[("y", Char('y'))], "Copy path");
                 }
             }
-            Self::GitDetail { patch, hunks } => {
+            Self::GitDetail {
+                patch,
+                hunks,
+                matches,
+            } => {
                 if patch {
+                    add(&[("/", Char('/'))], "Search");
+                    if matches {
+                        add(&[("n", Char('n')), ("N", Char('N'))], "Next / prev match");
+                    }
                     add(
                         &[("j", Char('j')), ("k", Char('k'))],
                         "Next / previous line",
@@ -185,6 +196,8 @@ impl Context {
                 file,
                 selections,
                 visual,
+                searching,
+                matches,
             } => {
                 add(&[("e", Char('e'))], "Show file tree");
                 add(&[("f", Char('f'))], "Find files");
@@ -192,6 +205,10 @@ impl Context {
                     add(&[("m", Char('m'))], "Source / Rendered");
                 }
                 if text {
+                    add(&[("/", Char('/'))], "Search");
+                    if matches {
+                        add(&[("n", Char('n')), ("N", Char('N'))], "Next / prev match");
+                    }
                     add(
                         &[("j", Char('j')), ("k", Char('k'))],
                         "Next / previous line",
@@ -210,7 +227,9 @@ impl Context {
                     if selections > 0 || visual {
                         add(&[("X", Char('X'))], "Clear selections");
                     }
-                    if visual {
+                    if searching {
+                        add(&[("Esc", Esc)], "Clear search");
+                    } else if visual {
                         add(&[("Esc", Esc)], "Cancel visual mode");
                     } else if selections > 0 {
                         add(&[("Esc", Esc)], "Clear line selections");

@@ -459,6 +459,18 @@ impl Files {
         self.search_before_edit.is_some()
     }
 
+    pub fn editing_preview_search(&self) -> bool {
+        self.preview_search().is_some_and(|search| search.editing)
+    }
+
+    fn preview_search(&self) -> Option<&super::search::Search> {
+        if self.fullscreen {
+            self.preview.as_ref().and_then(Preview::search)
+        } else {
+            None
+        }
+    }
+
     pub fn editing_comment(&self) -> bool {
         self.fullscreen
             && (self.file_editor.is_some()
@@ -678,6 +690,10 @@ impl Files {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
+        if self.editing_preview_search() {
+            self.preview.as_mut().unwrap().handle_key(key);
+            return;
+        }
         if self.editing_search() {
             self.notice = None;
             match key.code {
@@ -794,12 +810,15 @@ impl Files {
         let file = self.preview_path.as_deref().is_some_and(Path::is_file);
         if self.fullscreen {
             let progress = self.preview.as_ref().and_then(Preview::text_progress);
+            let search = self.preview_search();
             menu::Context::FilesPreview {
                 text: progress.is_some(),
                 markdown: self.preview.as_ref().is_some_and(Preview::is_markdown),
                 file,
                 selections: progress.map_or(0, |(_, _, selections, _, _)| selections),
                 visual: progress.is_some_and(|(_, _, _, visual, _)| visual),
+                searching: search.is_some_and(super::search::Search::is_active),
+                matches: search.is_some_and(super::search::Search::has_matches),
             }
         } else {
             menu::Context::FilesTree {
@@ -824,6 +843,12 @@ impl Files {
     }
 
     pub fn status_line(&self, width: usize) -> Line<'static> {
+        if let Some(status) = self
+            .preview_search()
+            .and_then(|search| search.status(width))
+        {
+            return Line::styled(status, Style::new().fg(theme::AMBER));
+        }
         if !self.fullscreen {
             let total = self.tree.file_count;
             let text = if self.editing_search() || !self.query.is_empty() {

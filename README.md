@@ -24,6 +24,14 @@ In source previews and Git diffs, swipe sideways on one row or use a
 horizontal wheel gesture to pan across long lines. Drag across rows in
 Files to select them. Rendered Markdown wraps to the viewport width.
 
+In expanded Files text and Markdown previews and expanded Git diffs, press
+`/` to search within the view. Results highlight as you type, with the
+current match and total shown in the footer. A lowercase query ignores case.
+Any uppercase letter makes matching case-sensitive. Press `Enter` to keep
+the results, `n` / `N` to cycle through them, and `Esc` to clear the search.
+Markdown searches the current rendered or source view and updates when you
+switch with `m`.
+
 In Refs, tap a reference to select it, then tap it again to open it. The
 tooltip shows the target on one line when it fits and wraps longer targets
 to the available width. Use `y` to copy the selected target.
