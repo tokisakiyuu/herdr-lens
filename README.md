@@ -10,22 +10,33 @@
 
 ---
 
-## Demo
-
-### Desktop
-
-https://github.com/user-attachments/assets/aad49eb6-9d1f-4517-8bcd-deda6ae6812e
-
-### Mobile
-
-https://github.com/user-attachments/assets/5b4dbfa6-9d8f-470c-b249-f1f917808faa
-
 ## Features
 
 - **Refs spotlight.** Highlight OSC 8 hyperlinks, URLs, and file locations in a borderless 1:1 view of the pane's visible output. Jump straight to a file or line range.
 - **Git diffs and history.** Browse staged, unstaged, and untracked changes, then step through first-parent history with `HEAD`, `HEAD~1`, and so on. Navigate by hunk or open the corresponding working-tree file.
 - **Files and previews.** Browse a collapsible file tree with `two-face` syntax highlighting, rendered Markdown, and Kitty image previews. Use the keyboard, mouse, or touch, with a single-panel layout on narrow screens.
 - **Inline review.** Select ranges and leave PR-style comments across multiple files. Review the queue, then insert the batch into the original agent's input with one shortcut.
+
+## Demo
+
+<table>
+  <tr>
+    <th align="center" width="75%">Desktop</th>
+    <th align="center" width="25%">Mobile</th>
+  </tr>
+  <tr>
+    <td align="center" valign="middle">
+
+https://github.com/user-attachments/assets/aad49eb6-9d1f-4517-8bcd-deda6ae6812e
+
+</td>
+    <td align="center" valign="middle">
+
+https://github.com/user-attachments/assets/5b4dbfa6-9d8f-470c-b249-f1f917808faa
+
+</td>
+  </tr>
+</table>
 
 ## Installation
 
