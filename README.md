@@ -1,6 +1,14 @@
-# Herdr Lens
+<p align="center">
+  <img src="assets/logo.svg" alt="Herdr Lens" width="128" />
+</p>
 
-Herdr Lens adds a terminal overlay to the focused Herdr pane so you can open references, inspect changes, and queue code review feedback for the agent you are already working with.
+<h1 align="center">Herdr Lens</h1>
+
+<p align="center">
+  An agent harness companion overlay for <a href="https://herdr.dev">Herdr</a>: 1:1 reference spotlight, Git diff &amp; commit history, code/Markdown/Kitty image previews, and PR-style inline review feedback.
+</p>
+
+---
 
 ## Features
 
