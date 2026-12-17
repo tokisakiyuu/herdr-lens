@@ -62,7 +62,8 @@ enum OverlayAction<'a> {
     Open { stale: Vec<&'a str> },
 }
 
-const HARNESS_LABEL: &str = "Rimuru Harness";
+const LENS_LABEL: &str = "Herdr Lens";
+const SNAPSHOT_ENV: &str = "HERDR_LENS_SNAPSHOT";
 
 #[derive(Deserialize, Serialize)]
 struct PaneCapture {
@@ -92,7 +93,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("Could not run Rimuru Harness: {error}");
+            eprintln!("Could not run Herdr Lens: {error}");
             ExitCode::FAILURE
         }
     }
@@ -106,7 +107,7 @@ fn run() -> Result<()> {
     match args.next().as_deref() {
         Some("open") => {
             let options: Vec<_> = args.collect();
-            let tab = startup_tab(&options, env::var("RIMURU_TUI_TAB").ok().as_deref())?;
+            let tab = startup_tab(&options, env::var("HERDR_LENS_TAB").ok().as_deref())?;
             let binary = env::var_os("HERDR_BIN_PATH").unwrap_or_else(|| "herdr".into());
             let context: Invocation =
                 serde_json::from_str(&env::var("HERDR_PLUGIN_CONTEXT_JSON")?)?;
@@ -122,7 +123,7 @@ fn run() -> Result<()> {
             )
         }
         None => {
-            let name = env::var("RIMURU_TUI_OVERLAY")?;
+            let name = env::var(SNAPSHOT_ENV)?;
             let path = std::path::Path::new(&name);
             if path.file_name().and_then(OsStr::to_str) != Some(name.as_str())
                 || !name.starts_with("overlay-")
@@ -142,7 +143,7 @@ fn run() -> Result<()> {
     }
 }
 
-const USAGE: &str = "Usage: rimuru-tui [open [--tab refs|git|files]]";
+const USAGE: &str = "Usage: herdr-lens [open [--tab refs|git|files]]";
 
 fn startup_tab(args: &[String], default: Option<&str>) -> Result<ui::Tab> {
     let tab = match args {
@@ -171,14 +172,14 @@ fn overlay_action<'a>(panes: &'a [ListedPane], focused_pane: &str) -> Result<Ove
         .ok_or_else(|| {
             format!("Focused pane {focused_pane} is missing from the Herdr pane list")
         })?;
-    if source.label.as_deref() == Some(HARNESS_LABEL) {
+    if source.label.as_deref() == Some(LENS_LABEL) {
         return Ok(OverlayAction::Close(&source.context.pane_id));
     }
     let stale = panes
         .iter()
         .filter(|pane| {
             pane.context.tab_id == source.context.tab_id
-                && pane.label.as_deref() == Some(HARNESS_LABEL)
+                && pane.label.as_deref() == Some(LENS_LABEL)
         })
         .map(|pane| pane.context.pane_id.as_str())
         .collect();
@@ -315,12 +316,12 @@ fn open_overlay(overlay: Overlay, state_dir: PathBuf) -> Result<()> {
             "pane",
             "open",
             "--plugin",
-            "rimuru-tui",
+            "herdr-lens",
             "--entrypoint",
-            "harness",
+            "lens",
             "--env",
         ])
-        .arg(format!("RIMURU_TUI_OVERLAY={name}"))
+        .arg(format!("{SNAPSHOT_ENV}={name}"))
         .status()?;
     if !status.success() {
         return Err(format!("Herdr rejected the overlay request ({status})").into());
@@ -344,10 +345,10 @@ mod tests {
         let panes = parse_pane_list(
             br#"{"id":"cli:pane:list","result":{"type":"pane_list","panes":[
             {"workspace_id":"w1","pane_id":"w1:p1","tab_id":"w1:t1","focused":true},
-            {"workspace_id":"w1","pane_id":"w1:p2","tab_id":"w1:t1","label":"Rimuru Harness","focused":false},
-            {"workspace_id":"w1","pane_id":"w1:p3","tab_id":"w1:t1","label":"Rimuru Harness","focused":false},
+            {"workspace_id":"w1","pane_id":"w1:p2","tab_id":"w1:t1","label":"Herdr Lens","focused":false},
+            {"workspace_id":"w1","pane_id":"w1:p3","tab_id":"w1:t1","label":"Herdr Lens","focused":false},
             {"workspace_id":"w1","pane_id":"w1:p4","tab_id":"w1:t1","label":"Editor"},
-            {"workspace_id":"w1","pane_id":"w1:p5","tab_id":"w1:t2","label":"Rimuru Harness"},
+            {"workspace_id":"w1","pane_id":"w1:p5","tab_id":"w1:t2","label":"Herdr Lens"},
             {"workspace_id":"w1","pane_id":"w1:p6","tab_id":"w1:t3","label":"Shell"}
         ]}}"#,
         )

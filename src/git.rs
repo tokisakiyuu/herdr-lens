@@ -624,9 +624,9 @@ mod tests {
             command(root)
                 .args([
                     "-c",
-                    "user.name=Rimuru",
+                    "user.name=Herdr Lens",
                     "-c",
-                    "user.email=rimuru@example.org",
+                    "user.email=herdr-lens@example.org",
                     "-c",
                     "commit.gpgsign=false",
                     "-c",

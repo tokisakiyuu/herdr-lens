@@ -1,10 +1,10 @@
-# rimuru-tui
+# herdr-lens
 
-Rimuru Harness opens a Herdr overlay for the focused pane. The Git and Files
+Herdr Lens opens a Herdr overlay for the focused pane. The Git and Files
 headers show the tabs and current branch when it fits. The Refs HUD shows
 the tabs, queued Review count when present, and `?`. Press `1`, `2`,
 or `3` to switch between Refs, Git, and Files. Press `r` to refresh the
-current view, `p` to browse the Review queue, or `q` to quit Rimuru.
+current view, `p` to browse the Review queue, or `q` to quit Herdr Lens.
 If you use the Herdr binding below, `prefix+shift+u` also closes the overlay.
 In Files search and comment editors, these keys enter text.
 `Esc` dismisses the active popup or cancels the current temporary mode.
@@ -62,7 +62,7 @@ Refs disables opening HTTP(S) URLs when any of `SSH_CONNECTION`,
 `SSH_CLIENT`, or `SSH_TTY` is nonempty in the overlay environment. On Linux,
 it also disables opening when both `DISPLAY` and `WAYLAND_DISPLAY` are empty
 or unset. Press `y` to copy a link via OSC 52. Set
-`RIMURU_TUI_OPEN_URL=off` to disable browser opening explicitly.
+`HERDR_LENS_OPEN_URL=off` to disable browser opening explicitly.
 The values `disable` and `none` have the same effect.
 
 ## Git changes
@@ -135,7 +135,7 @@ the target range and moves the cursor to its first line.
 | `e` | Return to the tree and keep the queued review |
 | `Esc` | Cancel the comment editor or visual range, or clear line selections |
 
-Line selections and comments are queued locally in the current Rimuru
+Line selections and comments are queued locally in the current Herdr Lens
 session. Press `Enter` in a comment editor to save the card. Press `c` again
 to edit it. Removing a selection also removes its queued comment. The file
 tree marks queued files with `●`, and the bottom status line shows the item count.
@@ -147,7 +147,7 @@ file top. Use `x` / `d` to remove the highlighted item, or `Esc` to close
 the queue.
 
 Press `S` or `Ctrl+s` from any tab or inside the queue to insert all items
-into the original Agent input and close Rimuru. The batch is sorted by path,
+into the original Agent input and close Herdr Lens. The batch is sorted by path,
 with each whole-file item before its line ranges. For example:
 
 ```text
@@ -160,7 +160,7 @@ Review this branch.
 ```
 
 Reviews use Herdr's paste API and require a detected Agent with bracketed
-paste enabled. After pasting, Rimuru sends two Shift+Enter keystrokes so
+paste enabled. After pasting, Herdr Lens sends two Shift+Enter keystrokes so
 you can add a note before sending.
 
 Text previews support UTF-8 files up to 4 MiB. Image previews support PNG,
@@ -168,7 +168,7 @@ JPEG, GIF, WebP, BMP, and ICO up to 32 MiB and 16 megapixels. Animated images
 show the first frame. Image display requires a Kitty graphics-compatible
 client and Herdr's `terminal.kitty_graphics` setting enabled.
 
-Rimuru draws its interface without borders. Herdr controls the outer pane
+Herdr Lens draws its interface without borders. Herdr controls the outer pane
 frame through `ui.pane_outer_borders` in its configuration.
 
 ## Run in Herdr
@@ -182,16 +182,16 @@ cargo build --release --locked
 herdr plugin link "$PWD"
 printf '\033]8;;https://example.com/demo\033\\View details\033]8;;\033\\\n'
 printf '%s\n' 'https://example.com Cargo.toml:2:1 ./README.md'
-herdr plugin action invoke rimuru-tui.open
+herdr plugin action invoke herdr-lens.open
 ```
 
 | Herdr action | Startup tab |
 | --- | --- |
-| `rimuru-tui.open` | Refs by default |
-| `rimuru-tui.open-git` | Git |
-| `rimuru-tui.open-files` | Files |
+| `herdr-lens.open` | Refs by default |
+| `herdr-lens.open-git` | Git |
+| `herdr-lens.open-files` | Files |
 
-To change the default, set `RIMURU_TUI_TAB=refs|git|files` in the action's
+To change the default, set `HERDR_LENS_TAB=refs|git|files` in the action's
 environment. The executable also accepts `open --tab refs|git|files`, which
 takes precedence over the environment variable. The Git and Files actions
 pass this flag.
@@ -203,18 +203,18 @@ For shortcuts, add these bindings to Herdr's `config.toml` and run
 [[keys.command]]
 key = "prefix+shift+u"
 type = "plugin_action"
-command = "rimuru-tui.open"
-description = "Open Rimuru Harness"
+command = "herdr-lens.open"
+description = "Open Herdr Lens"
 
 [[keys.command]]
 key = "prefix+shift+g"
 type = "plugin_action"
-command = "rimuru-tui.open-git"
-description = "Open Rimuru Git Diff"
+command = "herdr-lens.open-git"
+description = "Open Herdr Lens Git"
 
 [[keys.command]]
 key = "prefix+shift+f"
 type = "plugin_action"
-command = "rimuru-tui.open-files"
-description = "Open Rimuru Files"
+command = "herdr-lens.open-files"
+description = "Open Herdr Lens Files"
 ```

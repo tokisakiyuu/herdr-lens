@@ -1236,7 +1236,7 @@ mod tests {
         for (name, source) in [
             (
                 "Cargo.toml",
-                "[package]\nname = \"rimuru\"\ncount = 12 # comment",
+                "[package]\nname = \"herdr-lens\"\ncount = 12 # comment",
             ),
             (
                 "app.ts",
@@ -1256,20 +1256,20 @@ mod tests {
             ),
             (
                 "app.cjs",
-                "const ready = true; module.exports = { ready, name: 'rimuru' }; // comment",
+                "const ready = true; module.exports = { ready, name: 'herdr-lens' }; // comment",
             ),
             (
                 "app.mjs",
-                "export const ready = true; export const name = 'rimuru'; // comment",
+                "export const ready = true; export const name = 'herdr-lens'; // comment",
             ),
             ("app.cts", "export const ready: boolean = true; // comment"),
             (
                 "app.mts",
-                "export const name: string = 'rimuru'; // comment",
+                "export const name: string = 'herdr-lens'; // comment",
             ),
             (
                 "settings.jsonc",
-                "{\n  \"name\": \"rimuru\", // comment\n  \"ready\": true\n}",
+                "{\n  \"name\": \"herdr-lens\", // comment\n  \"ready\": true\n}",
             ),
             (
                 ".env.local",

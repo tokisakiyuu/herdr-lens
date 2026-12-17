@@ -1239,9 +1239,9 @@ mod tests {
         run(&["add", "code.rs", "work.rs"]);
         run(&[
             "-c",
-            "user.name=Rimuru",
+            "user.name=Herdr Lens",
             "-c",
-            "user.email=rimuru@example.org",
+            "user.email=herdr-lens@example.org",
             "-c",
             "commit.gpgsign=false",
             "commit",
@@ -2907,9 +2907,9 @@ mod tests {
             &["add", "code.rs"][..],
             &[
                 "-c",
-                "user.name=Rimuru",
+                "user.name=Herdr Lens",
                 "-c",
-                "user.email=rimuru@example.org",
+                "user.email=herdr-lens@example.org",
                 "-c",
                 "commit.gpgsign=false",
                 "commit",

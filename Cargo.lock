@@ -407,6 +407,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
+name = "herdr-lens"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "crossterm",
+ "ignore",
+ "image",
+ "pulldown-cmark",
+ "ratatui",
+ "regex",
+ "serde",
+ "serde_json",
+ "syntect",
+ "tempfile",
+ "two-face",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
 name = "ignore"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -864,26 +884,6 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
-
-[[package]]
-name = "rimuru-tui"
-version = "0.1.0"
-dependencies = [
- "base64",
- "crossterm",
- "ignore",
- "image",
- "pulldown-cmark",
- "ratatui",
- "regex",
- "serde",
- "serde_json",
- "syntect",
- "tempfile",
- "two-face",
- "unicode-segmentation",
- "unicode-width",
-]
 
 [[package]]
 name = "rustc_version"

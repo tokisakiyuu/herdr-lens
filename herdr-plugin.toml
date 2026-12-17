@@ -1,5 +1,5 @@
-id = "rimuru-tui"
-name = "Rimuru Agent Harness"
+id = "herdr-lens"
+name = "Herdr Lens"
 version = "0.1.0"
 min_herdr_version = "0.9.5"
 description = "Agent harness companion: Git diff, syntax-highlighted code & Kitty image preview, and visible session reference extraction"
@@ -10,24 +10,24 @@ command = ["cargo", "build", "--release", "--locked"]
 
 [[actions]]
 id = "open"
-title = "Open Rimuru Harness"
+title = "Open Herdr Lens"
 contexts = ["pane"]
-command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/rimuru-tui" open']
+command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/herdr-lens" open']
 
 [[actions]]
 id = "open-git"
-title = "Open Rimuru Git Diff"
+title = "Open Herdr Lens Git"
 contexts = ["pane"]
-command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/rimuru-tui" open --tab git']
+command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/herdr-lens" open --tab git']
 
 [[actions]]
 id = "open-files"
-title = "Open Rimuru Files"
+title = "Open Herdr Lens Files"
 contexts = ["pane"]
-command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/rimuru-tui" open --tab files']
+command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/herdr-lens" open --tab files']
 
 [[panes]]
-id = "harness"
-title = "Rimuru Harness"
+id = "lens"
+title = "Herdr Lens"
 placement = "overlay"
-command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/rimuru-tui"']
+command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/herdr-lens"']

@@ -37,7 +37,7 @@ impl Socket {
         stream.set_read_timeout(timeout)?;
         stream.set_write_timeout(timeout)?;
         let mut request =
-            serde_json::to_vec(&json!({ "id": "rimuru-tui", "method": method, "params": params }))?;
+            serde_json::to_vec(&json!({ "id": "herdr-lens", "method": method, "params": params }))?;
         request.push(b'\n');
         stream.write_all(&request)?;
         let mut line = Vec::new();

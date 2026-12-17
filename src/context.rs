@@ -131,7 +131,7 @@ mod tests {
                 "agent_status": "idle",
                 "cwd": cwd,
                 "foreground_cwd": foreground,
-                "terminal_title": "Rimuru"
+                "terminal_title": "Herdr Lens"
             }}
         })
     }
@@ -146,7 +146,7 @@ mod tests {
         assert_eq!(context.workspace_id, "w1");
         assert_eq!(context.agent.as_deref(), Some("codex"));
         assert_eq!(context.agent_status.as_deref(), Some("idle"));
-        assert_eq!(context.terminal_title.as_deref(), Some("Rimuru"));
+        assert_eq!(context.terminal_title.as_deref(), Some("Herdr Lens"));
         assert_eq!(context.working_dir(), Some(directory.path()));
         assert_eq!(context.git_root, None);
         assert_eq!(context.git_branch, None);
@@ -188,12 +188,12 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
         };
-        run(&["init", "-b", "rimuru-test"]);
+        run(&["init", "-b", "herdr-lens-test"]);
         run(&[
             "-c",
-            "user.name=Rimuru",
+            "user.name=Herdr Lens",
             "-c",
-            "user.email=rimuru@example.org",
+            "user.email=herdr-lens@example.org",
             "-c",
             "commit.gpgsign=false",
             "commit",
@@ -205,7 +205,7 @@ mod tests {
         let context = SessionContext::from_response(json.as_bytes()).unwrap();
         assert_eq!(context.cwd.as_deref(), Some(Path::new("/")));
         assert_eq!(context.git_root.as_ref(), Some(&root));
-        assert_eq!(context.git_branch.as_deref(), Some("rimuru-test"));
+        assert_eq!(context.git_branch.as_deref(), Some("herdr-lens-test"));
         run(&["checkout", "--detach"]);
         let detached = SessionContext::from_response(json.as_bytes()).unwrap();
         assert_eq!(detached.git_root, Some(root));

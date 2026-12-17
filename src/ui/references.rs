@@ -662,7 +662,7 @@ enum BrowserAccess {
 }
 
 fn browser_access(macos: bool, get_env: impl Fn(&str) -> Option<OsString>) -> BrowserAccess {
-    if let Some(value) = get_env("RIMURU_TUI_OPEN_URL")
+    if let Some(value) = get_env("HERDR_LENS_OPEN_URL")
         && ["off", "disable", "none"]
             .iter()
             .any(|flag| value.eq_ignore_ascii_case(flag))
@@ -698,7 +698,7 @@ fn activate_url(url: &str, access: BrowserAccess, open: impl FnOnce(&str) -> Res
             Err(error) => format!("Browser open failed: {error} (press y to copy)."),
         },
         BrowserAccess::Disabled => {
-            "Opening URLs is disabled by RIMURU_TUI_OPEN_URL (press y to copy).".into()
+            "Opening URLs is disabled by HERDR_LENS_OPEN_URL (press y to copy).".into()
         }
         BrowserAccess::Ssh => "Opening URLs is disabled over SSH (press y to copy).".into(),
         BrowserAccess::Headless => {
@@ -808,7 +808,7 @@ mod tests {
     fn explicit_setting_can_disable_but_cannot_force_browser_opening() {
         for mode in ["off", "DiSaBlE", "NONE"] {
             assert_eq!(
-                access_with(true, &[("RIMURU_TUI_OPEN_URL", mode)]),
+                access_with(true, &[("HERDR_LENS_OPEN_URL", mode)]),
                 BrowserAccess::Disabled
             );
         }
@@ -816,21 +816,21 @@ mod tests {
             access_with(
                 false,
                 &[
-                    ("RIMURU_TUI_OPEN_URL", "OpEn"),
+                    ("HERDR_LENS_OPEN_URL", "OpEn"),
                     ("SSH_CONNECTION", "present")
                 ]
             ),
             BrowserAccess::Ssh
         );
         assert_eq!(
-            access_with(false, &[("RIMURU_TUI_OPEN_URL", "open")]),
+            access_with(false, &[("HERDR_LENS_OPEN_URL", "open")]),
             BrowserAccess::Headless
         );
         assert_eq!(
             access_with(
                 true,
                 &[
-                    ("RIMURU_TUI_OPEN_URL", "unknown"),
+                    ("HERDR_LENS_OPEN_URL", "unknown"),
                     ("SSH_TTY", "/dev/ttys1")
                 ]
             ),
@@ -878,7 +878,7 @@ mod tests {
     #[test]
     fn opens_only_supported_urls_when_access_is_allowed() {
         for (access, reason) in [
-            (BrowserAccess::Disabled, "RIMURU_TUI_OPEN_URL"),
+            (BrowserAccess::Disabled, "HERDR_LENS_OPEN_URL"),
             (BrowserAccess::Ssh, "over SSH"),
             (BrowserAccess::Headless, "requires a desktop session"),
         ] {
